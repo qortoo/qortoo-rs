@@ -16,8 +16,8 @@ const LOGICAL_OVERHEAD_BYTES: u64 = 42;
 pub(super) struct TimedNode {
     pub(super) ts: Timestamp,
     pub(super) v: Option<Arc<[u8]>>,
-    // shortcut: approvals remain unset until GC response validation is implemented.
-    pub(super) approved_sseq_upper: Option<u64>,
+    // Set only from verified server acceptance of this exact deletion.
+    pub(super) tombstone_sseq: Option<u64>,
 }
 
 impl TimedNode {
@@ -45,7 +45,7 @@ impl Debug for TimedNode {
         f.debug_struct("TimedNode")
             .field("ts", &self.ts)
             .field("v_size", &self.v.as_ref().map(|value| value.len()))
-            .field("approved_sseq_upper", &self.approved_sseq_upper)
+            .field("tombstone_sseq", &self.tombstone_sseq)
             .finish()
     }
 }

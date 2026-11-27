@@ -48,7 +48,7 @@ fn fixture(count: usize) -> MapCrdt {
                     } else {
                         Some(Arc::from(&b"null"[..]))
                     },
-                    approved_sseq_upper: None,
+                    tombstone_sseq: None,
                 }),
             )
             .unwrap();

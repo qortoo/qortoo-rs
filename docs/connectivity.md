@@ -517,7 +517,17 @@ floor. Snapshot replacement still discards writes committed while waiting for th
 `NullConnectivity` returns zero GC progress and performs no collection.
 
 These fields provide coordination only. Counter and Variable have no tombstone collection
-hook, and no datatype physically reclaims tombstones here. Candidate acceptance tracking,
-rollback/reference safety, Map integration, and resource limits remain separate work.
+hook, and no datatype physically reclaims tombstones here. LocalConnectivity records each accepted Map deletion's server sequence only on the
+current tombstone with the matching key, Lamport time, and writer. A rejected write
+batch discards its candidate approvals along with its state changes. For a successful Pull without a snapshot, the client validates the response identity
+and checks that remote transactions have strictly increasing positive server sequences
+within the response checkpoint. It skips the prefix at or below its applied checkpoint.
+The remaining count must equal the server sequence advance minus the acknowledged
+client sequence advance, since the server omits the client’s own writes.
+
+When applying the remaining transactions, the client records each winning Remove’s
+server sequence on its tombstone. A stale or duplicate Remove leaves the current entry unchanged. If a later operation fails, earlier deletions keep
+their approvals. The checkpoint, push buffer, and GC acknowledgement advance only
+after successful response processing.
 Subscription expiry belongs to a future server backend. A GC boundary is not by itself
 permission to delete arbitrary CRDT metadata.

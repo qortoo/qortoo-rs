@@ -206,7 +206,7 @@ impl MutableDatatype {
         let state_bytes = self.crdt.logical_state_bytes();
         op.set_lamport(self.op_id.lamport + 1);
         let outcome = {
-            let context = OperationContext::try_new(&op, &self.op_id.cuid)?;
+            let context = OperationContext::try_new(&op, &self.op_id.cuid, None)?;
             self.crdt.execute_local_operation(&context)?
         };
         let (return_value, rollback_action) = match outcome {

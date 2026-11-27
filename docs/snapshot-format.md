@@ -146,7 +146,7 @@ no separate block count or used-row count. Each codec must consume exactly its b
 and no bytes may follow the last block.
 
 Decoding rebuilds the live and tombstone counts and sets each entry's local
-`approved_sseq_upper` to `None`. GC approval is not serialized, and snapshot installation
+`tombstone_sseq` to `None`. GC approval is not serialized, and snapshot installation
 alone does not authorize tombstone reclamation.
 
 ## Receiver validation and state replacement

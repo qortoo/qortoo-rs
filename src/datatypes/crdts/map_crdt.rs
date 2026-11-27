@@ -173,7 +173,7 @@ impl MapCrdt {
             OperationBody::MapPut(body) => {
                 self.put(key.clone(), body.value.as_ref(), context.timestamp())
             }
-            OperationBody::MapRemove(_) => self.remove(key.clone(), context.timestamp()),
+            OperationBody::MapRemove(_) => self.remove(key.clone(), context.timestamp(), None),
             _ => return Err(execution_error(msg::UNSUPPORTED_OPERATION)),
         }?;
         let previous_value = previous.as_ref().and_then(|entry| entry.v.clone());
@@ -198,11 +198,16 @@ impl MapCrdt {
                 self.put(key.into(), body.value.as_ref(), context.timestamp())?;
             }
             OperationBody::MapRemove(_) => {
-                self.remove(key.into(), context.timestamp())?;
+                self.remove(key.into(), context.timestamp(), context.sseq)?;
             }
             _ => return Err(execution_error(msg::UNSUPPORTED_OPERATION)),
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tombstone_sseq(&self, key: &str) -> Option<u64> {
+        self.entries.get(key)?.tombstone_sseq
     }
 
     fn put(
@@ -216,7 +221,7 @@ impl MapCrdt {
             Some(TimedNode {
                 ts: timestamp.clone(),
                 v: Some(Arc::from(value)),
-                approved_sseq_upper: None,
+                tombstone_sseq: None,
             }),
         )
     }
@@ -225,13 +230,14 @@ impl MapCrdt {
         &mut self,
         key: Arc<str>,
         timestamp: &Timestamp,
+        tombstone_sseq: Option<u64>,
     ) -> Result<Option<TimedNode>, DatatypeError> {
         self.replace(
             key,
             Some(TimedNode {
                 ts: timestamp.clone(),
                 v: None,
-                approved_sseq_upper: None,
+                tombstone_sseq,
             }),
         )
     }

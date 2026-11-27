@@ -1,4 +1,4 @@
-use tracing::{debug, instrument, warn};
+use tracing::{instrument, warn};
 
 use crate::{
     DatatypeError, DatatypeState, ServerRejectReason,
@@ -8,7 +8,7 @@ use crate::{
         messages::sync as msg,
     },
     observability::trace::add_span_event,
-    types::{checkpoint::CheckPoint, push_pull_pack::PushPullPack},
+    types::push_pull_pack::PushPullPack,
 };
 
 type PendingStep<'b> = fn(&mut PullHandler<'b>) -> Result<(), DatatypeErrorWithAction>;
@@ -53,7 +53,6 @@ impl<'a> PullHandler<'a> {
         }
         let result = (|| -> Result<(), DatatypeErrorWithAction> {
             self.handle_error_and_datatype_state()?;
-            self.enqueue_step(Self::skip_duplicated_transactions);
             self.enqueue_step(Self::execute_transactions);
             self.enqueue_step(Self::sync_checkpoint);
             Ok(())
@@ -71,7 +70,7 @@ impl<'a> PullHandler<'a> {
         result.map(|()| self.continue_sync)
     }
 
-    fn validate(&self) -> Result<bool, DatatypeErrorWithAction> {
+    fn validate(&mut self) -> Result<bool, DatatypeErrorWithAction> {
         // A delayed response from a retired generation must not trigger recovery or apply data.
         if self.pulled_ppp.sub_gen != self.mutable.sub_gen {
             warn!(
@@ -86,22 +85,16 @@ impl<'a> PullHandler<'a> {
         if self.pulled_ppp.error.is_some() {
             return Ok(true);
         }
-        let old = &self.mutable.checkpoint;
-        let new = &self.pulled_ppp.checkpoint;
-        if self.pulled_ppp.sseq_gc_safe > new.sseq
-            || new.cseq > self.sent_cseq
-            || new.cseq < old.cseq
-            || (self.continue_sync && new.sseq == old.sseq)
-            || new.sseq < old.sseq
-            || new.sseq - old.sseq < new.cseq - old.cseq
-        {
-            return Err(
-                DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(
-                    msg::invalid_response_checkpoint(new, old, self.sent_cseq),
-                ))
-                .mapping(),
-            );
-        }
+        self.skip = self
+            .pulled_ppp
+            .validate_pull_response(
+                &self.mutable.attr,
+                self.old_state,
+                &self.mutable.checkpoint,
+                self.sent_cseq,
+                self.continue_sync,
+            )
+            .map_err(|error| error.to_datatype_error().mapping())?;
         Ok(true)
     }
 
@@ -215,21 +208,6 @@ impl<'a> PullHandler<'a> {
         Ok(())
     }
 
-    fn skip_duplicated_transactions(&mut self) -> Result<(), DatatypeErrorWithAction> {
-        let need_to_pull = self.calculate_pulling_transactions(&self.pulled_ppp.checkpoint);
-        let len_pulled_txs = self.pulled_ppp.transactions.len();
-        if len_pulled_txs > need_to_pull {
-            self.skip = len_pulled_txs - need_to_pull;
-            debug!("skip {} duplicated transactions", self.skip);
-        }
-        Ok(())
-    }
-
-    fn calculate_pulling_transactions(&self, new_cp: &CheckPoint) -> usize {
-        let old_cp = &self.mutable.checkpoint;
-        (new_cp.sseq - old_cp.sseq) as usize - (new_cp.cseq - old_cp.cseq) as usize
-    }
-
     fn execute_transactions(&mut self) -> Result<(), DatatypeErrorWithAction> {
         for tx in &self.pulled_ppp.transactions[self.skip..] {
             self.mutable
@@ -270,7 +248,10 @@ mod tests_push_handlers {
             push_buffer::PushBuffer,
         },
         operations::{MemoryMeasurable, Operation, transaction::Transaction},
-        types::{checkpoint::CheckPoint, push_pull_pack::PushPullPack, uid::Cuid},
+        types::{
+            checkpoint::CheckPoint, operation_context::OperationContext,
+            push_pull_pack::PushPullPack, uid::Cuid,
+        },
         utils::test_utils::{get_test_collection_name, get_test_func_name},
     };
 
@@ -474,6 +455,238 @@ mod tests_push_handlers {
         assert_eq!(mutable.push_buffer.mem_size, 0);
         assert_eq!(mutable.push_buffer.iter().count(), 0);
         assert_eq!(mutable.crdt.as_counter().unwrap().value(), 3);
+    }
+
+    fn remote_tx(writer: &Cuid, sseq: u64, lamport: u64, mut op: Operation) -> Arc<Transaction> {
+        let mut tx = Transaction::new(writer, sseq);
+        tx.sseq = sseq;
+        op.set_lamport(lamport);
+        tx.push_operation(op);
+        Arc::new(tx)
+    }
+
+    #[test]
+    fn can_retain_an_approved_delete_across_pull_failure_and_retry() {
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::Map),
+            DatatypeState::Subscribed,
+            Default::default(),
+        );
+        mutable
+            .execute_local_operation(Operation::new_map_put("k".into(), b"1".as_slice().into()))
+            .unwrap();
+        mutable.end_transaction(None, true).unwrap();
+        let writer = Cuid::new();
+        let mut pack = response(&mutable, CheckPoint::new(3, 1));
+        // Server sequence 1 acknowledges the local Put. The next two belong to the peer.
+        pack.transactions.push(remote_tx(
+            &writer,
+            2,
+            2,
+            Operation::new_map_remove("k".into()),
+        ));
+        pack.transactions.push(remote_tx(
+            &writer,
+            3,
+            2,
+            Operation::new_map_put("k".into(), b"2".as_slice().into()),
+        ));
+        assert!(
+            PullHandler::new(&mut pack, &mut mutable, 1, false)
+                .apply()
+                .is_err()
+        );
+        let map = mutable.crdt.as_map().unwrap();
+        assert!(!map.contains_key("k"));
+        assert_eq!(map.tombstone_sseq("k"), Some(2));
+        assert_eq!(mutable.checkpoint, CheckPoint::default());
+        assert_eq!(mutable.push_buffer.iter().count(), 1);
+        assert_eq!(mutable.sseq_gc_safe, 0);
+
+        pack.transactions[1] = remote_tx(&writer, 3, 3, Operation::new_map_remove("other".into()));
+        PullHandler::new(&mut pack, &mut mutable, 1, false)
+            .apply()
+            .unwrap();
+        let map = mutable.crdt.as_map().unwrap();
+        assert_eq!(map.tombstone_sseq("k"), Some(2));
+        assert_eq!(map.tombstone_sseq("other"), Some(3));
+        assert_eq!(mutable.checkpoint, CheckPoint::new(3, 1));
+        assert!(mutable.push_buffer.is_empty());
+        assert_eq!(mutable.sseq_gc_safe, 3);
+    }
+
+    #[test]
+    fn can_approve_only_current_deletions_in_the_new_suffix() {
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::Map),
+            DatatypeState::Subscribed,
+            Default::default(),
+        );
+        let writer = Cuid::new();
+        let prefix = remote_tx(&writer, 1, 1, Operation::new_map_remove("old".into()));
+        // Start at a checkpoint with an unapproved tombstone (as after snapshot decoding).
+        mutable
+            .crdt
+            .execute_remote_operation(
+                &OperationContext::try_new(&prefix.operations[0], &writer, None).unwrap(),
+            )
+            .unwrap();
+        mutable.checkpoint = CheckPoint::new(1, 0);
+        let mut pack = response(&mutable, CheckPoint::new(5, 0));
+        pack.transactions = vec![
+            prefix,
+            remote_tx(&writer, 2, 2, Operation::new_map_remove("live".into())),
+            remote_tx(&writer, 3, 3, Operation::new_map_remove("gone".into())),
+            remote_tx(
+                &writer,
+                4,
+                4,
+                Operation::new_map_put("live".into(), b"1".as_slice().into()),
+            ),
+            remote_tx(&writer, 5, 5, Operation::new_map_remove("gone".into())),
+        ];
+        PullHandler::new(&mut pack, &mut mutable, 0, false)
+            .apply()
+            .unwrap();
+        let map = mutable.crdt.as_map().unwrap();
+        assert_eq!(map.tombstone_sseq("old"), None);
+        assert!(map.contains_key("live"));
+        assert_eq!(map.tombstone_sseq("live"), None);
+        assert_eq!(map.tombstone_sseq("gone"), Some(5));
+    }
+
+    #[rstest]
+    #[case::zero(&[0, 2])]
+    #[case::duplicate(&[1, 1])]
+    #[case::reversed(&[2, 1])]
+    #[case::past_head(&[1, 3])]
+    #[case::missing(&[2])]
+    fn can_reject_invalid_remote_sequences_before_execution(#[case] sequences: &[u64]) {
+        let mut mutable = buffered_counter();
+        let mut pack = response(&mutable, CheckPoint::new(2, 0));
+        let writer = Cuid::new();
+        pack.transactions = sequences
+            .iter()
+            .map(|&sseq| remote_tx(&writer, sseq, 1, Operation::new_counter_increase(10)))
+            .collect();
+        let err = PullHandler::new(&mut pack, &mut mutable, 3, false)
+            .apply()
+            .unwrap_err();
+        let expected = if sequences.len() == 1 {
+            "remote transaction count does not match response checkpoint"
+        } else {
+            "invalid remote transaction in pull response"
+        };
+        assert!(
+            matches!(err.error, crate::DatatypeError::ServerRejected(crate::ServerRejectReason::ProtocolViolation(ref detail)) if detail == expected)
+        );
+        assert_eq!(mutable.crdt.as_counter().unwrap().value(), 3);
+        assert_eq!(mutable.checkpoint, CheckPoint::default());
+    }
+
+    #[test]
+    fn can_reject_a_response_for_another_datatype_or_client() {
+        let mut mutable = buffered_counter();
+        let pack = || response(&mutable, CheckPoint::new(3, 3));
+        for mut invalid in [
+            PushPullPack {
+                key: "another".into(),
+                ..pack()
+            },
+            PushPullPack {
+                collection: "another".into(),
+                ..pack()
+            },
+            PushPullPack {
+                r#type: DataType::Map,
+                ..pack()
+            },
+            PushPullPack {
+                duid: Cuid::new(),
+                ..pack()
+            },
+            PushPullPack {
+                cuid: Cuid::new(),
+                ..pack()
+            },
+        ] {
+            let err = PullHandler::new(&mut invalid, &mut mutable, 3, false)
+                .apply()
+                .unwrap_err();
+            assert!(
+                matches!(err.error, crate::DatatypeError::ServerRejected(crate::ServerRejectReason::ProtocolViolation(ref detail)) if detail == "response identity does not match the datatype")
+            );
+            assert_eq!(mutable.checkpoint, CheckPoint::default());
+            assert_eq!(mutable.push_buffer.iter().count(), 3);
+        }
+    }
+
+    #[rstest]
+    #[case::ordinary(DatatypeState::Subscribed, false)]
+    #[case::mixed_bootstrap(DatatypeState::Subscribing, true)]
+    fn can_reject_an_unexpected_snapshot_before_application(
+        #[case] state: DatatypeState,
+        #[case] has_remote: bool,
+    ) {
+        let mut mutable = buffered_counter();
+        mutable.set_state(state);
+        let mut pack = response(&mutable, CheckPoint::new(3, 3));
+        let writer = Cuid::new();
+        pack.snapshot_transaction = Some(remote_tx(
+            &writer,
+            3,
+            3,
+            Operation::new_snapshot(Box::default()),
+        ));
+        if has_remote {
+            pack.transactions
+                .push(remote_tx(&writer, 1, 1, Operation::new_counter_increase(1)));
+        }
+        let err = PullHandler::new(&mut pack, &mut mutable, 3, false)
+            .apply()
+            .unwrap_err();
+        assert!(
+            matches!(err.error, crate::DatatypeError::ServerRejected(crate::ServerRejectReason::ProtocolViolation(ref detail)) if detail == "expected a snapshot only in a subscription response without remote transactions")
+        );
+        assert_eq!(mutable.checkpoint, CheckPoint::default());
+        assert_eq!(mutable.get_state(), state);
+        assert_eq!(mutable.push_buffer.iter().count(), 3);
+    }
+
+    #[test]
+    fn can_reject_invalid_remote_transaction_headers_and_bodies() {
+        let mut mutable = buffered_counter();
+        let writer = Cuid::new();
+        let good = remote_tx(&writer, 2, 2, Operation::new_counter_increase(10));
+        let mut empty = (*good).clone();
+        empty.operations.clear();
+        let mut zero_cseq = (*good).clone();
+        zero_cseq.cseq = 0;
+        for invalid in [
+            Arc::new(empty),
+            Arc::new(zero_cseq),
+            remote_tx(
+                &mutable.attr.get_cuid(),
+                2,
+                2,
+                Operation::new_counter_increase(1),
+            ),
+            remote_tx(&writer, 2, 2, Operation::new_map_remove("k".into())),
+            remote_tx(&writer, 2, 2, Operation::new_snapshot(Box::default())),
+        ] {
+            let mut pack = response(&mutable, CheckPoint::new(2, 0));
+            pack.transactions = vec![
+                remote_tx(&writer, 1, 1, Operation::new_counter_increase(10)),
+                invalid,
+            ];
+            assert!(
+                PullHandler::new(&mut pack, &mut mutable, 3, false)
+                    .apply()
+                    .is_err()
+            );
+            assert_eq!(mutable.crdt.as_counter().unwrap().value(), 3);
+            assert_eq!(mutable.checkpoint, CheckPoint::default());
+        }
     }
 
     #[test]

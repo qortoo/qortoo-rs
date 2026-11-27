@@ -2,7 +2,11 @@
 
 A Map stores one independently versioned JSON value per key. Use `build_map()` on a
 [datatype builder](client-and-datatype-builder.md) to create or subscribe to a Map.
-GC approval and physical tombstone reclamation are not enabled.
+LocalConnectivity records the server sequence of an accepted deletion on the matching
+backend tombstone. The backend publishes that approval with the successful write batch.
+A client records the server sequence when it applies a winning remote deletion.
+Replaying the same deletion preserves the tombstone and its sequence.
+Approval of local writes and snapshot tombstones, and physical reclamation, remain pending.
 
 ```rust
 let map = client.subscribe_or_create_datatype("settings").build_map()?;

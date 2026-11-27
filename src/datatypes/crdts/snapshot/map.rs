@@ -189,7 +189,7 @@ impl SnapshotMapRow<'_> {
         Ok(TimedNode {
             ts: Timestamp::new(self.lamport, cuid),
             v: value,
-            approved_sseq_upper: None,
+            tombstone_sseq: None,
         })
     }
 }

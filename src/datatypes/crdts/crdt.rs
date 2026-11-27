@@ -89,7 +89,7 @@ impl Crdt {
         lamport: &mut u64,
     ) -> Result<(), DatatypeError> {
         for op in tx.iter() {
-            let context = OperationContext::try_new(op, &tx.cuid)?;
+            let context = OperationContext::try_new(op, &tx.cuid, Some(tx.sseq))?;
             self.execute_remote_operation(&context)?;
             *lamport = (*lamport).max(op.lamport);
         }

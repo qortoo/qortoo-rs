@@ -139,13 +139,15 @@ impl SyncedState {
                 ));
             }
             self.config.validate_transaction_writes(tx)?;
-            let before = self.config.state_size_before(&crdt);
-            crdt.execute_remote_transaction(tx, &mut lamport)
-                .map_err(|e| PushPullError::ProtocolViolation(e.to_string()))?;
-            self.config.validate_state_change(before, &crdt)?;
-            sseq += 1;
+            sseq = sseq.checked_add(1).ok_or_else(|| {
+                PushPullError::ServerInternalError(msg::SERVER_SEQUENCE_EXHAUSTED.into())
+            })?;
             let mut owned_tx: Transaction = (**tx).clone();
             owned_tx.sseq = sseq;
+            let before = self.config.state_size_before(&crdt);
+            crdt.execute_remote_transaction(&owned_tx, &mut lamport)
+                .map_err(|e| PushPullError::ProtocolViolation(e.to_string()))?;
+            self.config.validate_state_change(before, &crdt)?;
             transactions.push(Arc::new(owned_tx));
             cseq = tx.cseq;
         }

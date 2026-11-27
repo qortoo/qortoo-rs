@@ -9,7 +9,7 @@ fn can_require_a_newer_timestamp_for_a_local_operation() {
     let node = TimedNode {
         ts: Timestamp::new(2, &cuid),
         v: None,
-        approved_sseq_upper: None,
+        tombstone_sseq: None,
     };
 
     for lamport in [1, 2] {

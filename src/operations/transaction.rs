@@ -1,7 +1,8 @@
 use std::fmt::{Debug, Display, Formatter};
 
 use crate::{
-    operations::{MemoryMeasurable, Operation},
+    DataType,
+    operations::{MemoryMeasurable, Operation, body::OperationBody},
     types,
     types::{operation_id::OperationId, uid::Cuid},
 };
@@ -60,6 +61,21 @@ impl Transaction {
 
     pub fn push_operation(&mut self, op: Operation) {
         self.operations.push(op);
+    }
+
+    pub(crate) fn has_operations_for(&self, datatype: DataType) -> bool {
+        !self.operations.is_empty()
+            && self.iter().all(|op| {
+                matches!(
+                    (datatype, &op.body),
+                    (DataType::Counter, OperationBody::CounterIncrease(_))
+                        | (DataType::Variable, OperationBody::VariableSet(_))
+                        | (
+                            DataType::Map,
+                            OperationBody::MapPut(_) | OperationBody::MapRemove(_)
+                        )
+                )
+            })
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, Operation> {

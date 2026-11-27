@@ -187,3 +187,63 @@ fn can_reject_gc_reports_without_publishing_progress(#[case] above_checkpoint: b
     assert_eq!(server.synced.sseq_at_server, 1);
     assert_eq!(server.synced.sseq_gc_safe, 0);
 }
+
+#[test]
+fn can_publish_map_delete_approvals_only_with_the_accepted_batch() {
+    let attr = new_attribute!(DataType::Map);
+    let mut server = test_server(&attr);
+    let mut push = PushPullPack::new(&attr, DatatypeState::Creating);
+    let delete = || Operation::new_map_remove("k".into());
+    let approval =
+        |server: &LocalDatatypeServer| server.synced.crdt.as_map().unwrap().tombstone_sseq("k");
+
+    let mut first = transaction(&push.cuid, 1, delete());
+    Arc::make_mut(&mut first).sseq = 100;
+    push.transactions = vec![first];
+    assert!(server.process(&push, false).unwrap().error.is_none());
+    assert_eq!(approval(&server), Some(1));
+
+    push.state = DatatypeState::Subscribed;
+    let replacement = transaction(&push.cuid, 2, delete());
+    push.transactions = vec![
+        replacement.clone(),
+        transaction(&push.cuid, 3, Operation::new_counter_increase(1)),
+    ];
+    assert!(server.process(&push, false).unwrap().error.is_some());
+    assert_eq!(server.synced.sseq_at_server, 1);
+    assert_eq!(approval(&server), Some(1));
+
+    // The second transaction repeats the same deletion under a fresh cseq.
+    let mut repeated = (*replacement).clone();
+    repeated.cseq = 3;
+    push.transactions[1] = Arc::new(repeated);
+    for _ in 0..2 {
+        assert!(server.process(&push, false).unwrap().error.is_none());
+        assert_eq!(server.synced.sseq_at_server, 3);
+        assert_eq!(approval(&server), Some(2));
+    }
+}
+
+#[test]
+fn can_preserve_backend_state_when_the_server_sequence_is_exhausted() {
+    let attr = new_attribute!(DataType::Map);
+    let mut server = test_server(&attr);
+    server.synced.sseq_at_server = u64::MAX - 1;
+    let mut push = PushPullPack::new(&attr, DatatypeState::Creating);
+    push.transactions = (1..=2)
+        .map(|cseq| transaction(&push.cuid, cseq, Operation::new_map_remove("k".into())))
+        .collect();
+
+    let error = server.synced.push_transactions(&push).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "[E306] server internal error: server sequence exhausted"
+    );
+    assert_eq!(server.synced.sseq_at_server, u64::MAX - 1);
+    assert_eq!(
+        server.synced.crdt.as_map().unwrap().tombstone_sseq("k"),
+        None
+    );
+    assert!(server.synced.history.is_empty());
+    assert!(server.synced.checkpoints.is_empty());
+}

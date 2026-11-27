@@ -58,7 +58,7 @@ fn can_return_and_apply_a_counter_rollback_action() {
         };
         let mut operation = Operation::new_counter_increase(delta);
         operation.set_lamport(1);
-        let context = OperationContext::try_new(&operation, &Cuid::default()).unwrap();
+        let context = OperationContext::try_new(&operation, &Cuid::default(), None).unwrap();
         let outcome = counter.execute_local_operation(&context).unwrap();
         let (return_value, action) = outcome.into_parts();
         let RollbackAction::Counter(action) = action else {

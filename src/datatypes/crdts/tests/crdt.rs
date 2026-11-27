@@ -25,7 +25,7 @@ fn can_report_unsupported_operations_with_a_shared_message() {
         (DataType::Map, Operation::new_counter_increase(1)),
     ] {
         operation.set_lamport(1);
-        let context = OperationContext::try_new(&operation, &cuid).unwrap();
+        let context = OperationContext::try_new(&operation, &cuid, None).unwrap();
         let mut crdt = Crdt::new(datatype);
         let before = crdt.serialize(snapshot_write_options()).unwrap();
         for error in [
@@ -48,7 +48,7 @@ fn can_fork_a_variable_batch_without_copying_or_mutating_its_payload() {
     let mut operation = Operation::new_variable_set(br#""initial""#.to_vec().into_boxed_slice());
     operation.set_lamport(1);
     source
-        .execute_remote_operation(&OperationContext::try_new(&operation, &cuid).unwrap())
+        .execute_remote_operation(&OperationContext::try_new(&operation, &cuid, None).unwrap())
         .unwrap();
     let mut candidate = source.fork_for_batch();
     let original = source.as_variable().unwrap();
@@ -62,7 +62,7 @@ fn can_fork_a_variable_batch_without_copying_or_mutating_its_payload() {
     let mut update = Operation::new_variable_set(br#""changed""#.to_vec().into_boxed_slice());
     update.set_lamport(2);
     candidate
-        .execute_remote_operation(&OperationContext::try_new(&update, &cuid).unwrap())
+        .execute_remote_operation(&OperationContext::try_new(&update, &cuid, None).unwrap())
         .unwrap();
     assert_eq!(source.as_variable().unwrap().value(), br#""initial""#);
     assert_eq!(source.as_variable().unwrap().timestamp().lamport(), 1);
@@ -114,7 +114,7 @@ fn can_dispatch_local_variable_execution_and_rollback() {
     let mut operation = Operation::new_variable_set(br#""updated""#.to_vec().into_boxed_slice());
     operation.set_lamport(1);
     let cuid = Cuid::try_from("0000000000000001").unwrap();
-    let context = OperationContext::try_new(&operation, &cuid).unwrap();
+    let context = OperationContext::try_new(&operation, &cuid, None).unwrap();
 
     let outcome = crdt.execute_local_operation(&context).unwrap();
     let (return_value, rollback_action) = outcome.into_parts();
@@ -140,7 +140,7 @@ fn can_dispatch_remote_variable_execution_and_snapshot_round_trip() {
     let mut operation = Operation::new_variable_set(value.to_vec().into_boxed_slice());
     operation.set_lamport(7);
     let cuid = Cuid::try_from("0000000000000001").unwrap();
-    let context = OperationContext::try_new(&operation, &cuid).unwrap();
+    let context = OperationContext::try_new(&operation, &cuid, None).unwrap();
 
     source.execute_remote_operation(&context).unwrap();
     let display = source.to_string();
@@ -181,7 +181,7 @@ fn can_reject_a_rollback_action_for_a_different_crdt() {
     let mut variable = Crdt::new(DataType::Variable);
     let mut operation = Operation::new_variable_set(b"true".to_vec().into_boxed_slice());
     operation.set_lamport(1);
-    let context = OperationContext::try_new(&operation, &Cuid::default()).unwrap();
+    let context = OperationContext::try_new(&operation, &Cuid::default(), None).unwrap();
     let outcome = variable.execute_local_operation(&context).unwrap();
     let (_, rollback_action) = outcome.into_parts();
     let mut counter = Crdt::new(DataType::Counter);

@@ -319,7 +319,9 @@ fn can_keep_subscription_progress_when_snapshot_capture_fails() {
     let mut operation = Operation::new_variable_set(Box::from(b"not-json".as_slice()));
     operation.set_lamport(1);
     invalid
-        .execute_remote_operation(&OperationContext::try_new(&operation, &create.cuid).unwrap())
+        .execute_remote_operation(
+            &OperationContext::try_new(&operation, &create.cuid, None).unwrap(),
+        )
         .unwrap();
     let valid = std::mem::replace(&mut server.synced.crdt, invalid);
     let subscribe =
