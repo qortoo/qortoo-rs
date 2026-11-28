@@ -435,7 +435,7 @@ mod tests_transactional {
             option::DatatypeOption,
             transactional::{TransactionAdmission, TransactionContext, TransactionalDatatype},
         },
-        operations::{MemoryMeasurable, Operation, transaction::Transaction},
+        operations::{Operation, transaction::Transaction},
         utils::{
             json::decode_json_value,
             test_utils::{

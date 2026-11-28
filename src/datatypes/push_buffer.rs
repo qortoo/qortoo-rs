@@ -4,7 +4,7 @@ use crate::{
     DatatypeError,
     datatypes::option::DatatypeOption,
     errors::datatypes::{DatatypeErrorWithAction, InternalReason},
-    operations::{MemoryMeasurable, transaction::Transaction},
+    operations::transaction::Transaction,
 };
 
 pub trait PushBuffer {
@@ -164,7 +164,7 @@ mod tests_push_buffer {
             option::DatatypeOption,
             push_buffer::{MemoryPushBuffer, PushBuffer},
         },
-        operations::{MemoryMeasurable, transaction::Transaction},
+        operations::transaction::Transaction,
         types::operation_id::OperationId,
     };
 

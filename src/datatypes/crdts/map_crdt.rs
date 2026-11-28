@@ -10,7 +10,10 @@ use crate::{
     DatatypeError,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
-    operations::body::OperationBody,
+    operations::{
+        body::{OperationBody, OperationBodyProperties},
+        transaction::Transaction,
+    },
     types::{operation_context::OperationContext, timestamp::Timestamp},
     utils::json::decode_json_value,
 };
@@ -159,8 +162,7 @@ impl MapCrdt {
         context: &OperationContext<'_>,
     ) -> Result<LocalOperationOutcome, DatatypeError> {
         let (key, _) = context.map_input()?;
-        if matches!(context.body(), OperationBody::MapRemove(_)) && self.shared_value(key).is_none()
-        {
+        if context.body().tombstone_key().is_some() && self.shared_value(key).is_none() {
             return Ok(LocalOperationOutcome::NoOp {
                 return_value: ReturnType::Map(None),
             });
@@ -203,6 +205,16 @@ impl MapCrdt {
             _ => return Err(execution_error(msg::UNSUPPORTED_OPERATION)),
         }
         Ok(())
+    }
+
+    pub(crate) fn acknowledge_local_removes(&mut self, tx: &Transaction, sseq: u64) {
+        for op in tx.iter() {
+            if let Some(key) = op.tombstone_key()
+                && let Some(entry) = self.entries.get_mut(key)
+            {
+                entry.acknowledge_remove(&Timestamp::new(op.lamport, &tx.cuid), sseq);
+            }
+        }
     }
 
     #[cfg(test)]

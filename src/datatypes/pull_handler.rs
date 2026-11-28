@@ -2,24 +2,21 @@ use tracing::{instrument, warn};
 
 use crate::{
     DatatypeError, DatatypeState, ServerRejectReason,
-    datatypes::{mutable::MutableDatatype, push_buffer::PushBuffer},
+    datatypes::mutable::MutableDatatype,
     errors::{
         datatypes::{DatatypeErrorWithAction, RecoveryAction},
         messages::sync as msg,
+        push_pull::PushPullError,
     },
     observability::trace::add_span_event,
     types::push_pull_pack::PushPullPack,
 };
 
-type PendingStep<'b> = fn(&mut PullHandler<'b>) -> Result<(), DatatypeErrorWithAction>;
-
 pub struct PullHandler<'a> {
-    pulled_ppp: &'a mut PushPullPack,
+    pulled_ppp: &'a PushPullPack,
     mutable: &'a mut MutableDatatype,
     old_state: DatatypeState,
-    new_state: DatatypeState,
-    is_created: bool,
-    pending_steps: Vec<PendingStep<'a>>,
+    old_sseq: u64,
     skip: usize,
     sent_cseq: u64,
     continue_sync: bool,
@@ -27,20 +24,18 @@ pub struct PullHandler<'a> {
 
 impl<'a> PullHandler<'a> {
     pub fn new(
-        pulled_ppp: &'a mut PushPullPack,
+        pulled_ppp: &'a PushPullPack,
         mutable: &'a mut MutableDatatype,
         sent_cseq: u64,
         more_writes: bool,
     ) -> Self {
         let old_state = mutable.get_state();
         Self {
+            old_sseq: mutable.checkpoint.sseq,
             continue_sync: more_writes || pulled_ppp.has_more,
             pulled_ppp,
             mutable,
             old_state,
-            new_state: old_state,
-            is_created: false,
-            pending_steps: Vec::new(),
             skip: 0,
             sent_cseq,
         }
@@ -48,29 +43,6 @@ impl<'a> PullHandler<'a> {
 
     #[instrument(skip_all, name = "applyPull")]
     pub fn apply(&mut self) -> Result<bool, DatatypeErrorWithAction> {
-        if !self.validate()? {
-            return Ok(false);
-        }
-        let result = (|| -> Result<(), DatatypeErrorWithAction> {
-            self.handle_error_and_datatype_state()?;
-            self.enqueue_step(Self::execute_transactions);
-            self.enqueue_step(Self::sync_checkpoint);
-            Ok(())
-        })();
-        self.commit()?;
-        if result.is_ok() {
-            // Reclaim only after every response step succeeds, under the same mutable
-            // lock as checkpoint advancement. Failed application retains retry data.
-            self.mutable.push_buffer.deque(self.mutable.checkpoint.cseq);
-            if self.mutable.push_buffer.is_empty() {
-                self.mutable.sseq_gc_safe = self.mutable.checkpoint.sseq;
-            }
-            self.mutable.needs_snapshot = false;
-        }
-        result.map(|()| self.continue_sync)
-    }
-
-    fn validate(&mut self) -> Result<bool, DatatypeErrorWithAction> {
         // A delayed response from a retired generation must not trigger recovery or apply data.
         if self.pulled_ppp.sub_gen != self.mutable.sub_gen {
             warn!(
@@ -81,10 +53,57 @@ impl<'a> PullHandler<'a> {
             );
             return Ok(false);
         }
-        // Backend errors follow their existing lifecycle and recovery policy.
-        if self.pulled_ppp.error.is_some() {
-            return Ok(true);
+        if let Some(error) = self.pulled_ppp.error.as_ref() {
+            return Err(self.handle_server_error(error));
         }
+        self.validate_success_response()?;
+        self.apply_response()?;
+        let local_sseqs = self.local_sseqs();
+        self.mutable.finish_pull(local_sseqs);
+        Ok(self.continue_sync)
+    }
+
+    fn apply_response(&mut self) -> Result<(), DatatypeErrorWithAction> {
+        if self.is_subscribe_response() {
+            self.apply_subscribe_response()?;
+        }
+        self.execute_transactions()?;
+        self.mutable
+            .checkpoint
+            .check_with(&self.pulled_ppp.checkpoint);
+        self.mutable.set_state(self.pulled_ppp.state);
+        Ok(())
+    }
+
+    fn local_sseqs(&self) -> impl Iterator<Item = u64> + use<'a> {
+        let end = if self.pulled_ppp.has_snapshot() {
+            self.old_sseq
+        } else {
+            self.pulled_ppp.checkpoint.sseq
+        };
+        let mut remote = self.pulled_ppp.transactions[self.skip..].iter().peekable();
+        // The validated page lists every remote transaction. Its gaps are local writes.
+        (self.old_sseq..end)
+            .map(|previous| previous + 1)
+            .filter(move |sseq| remote.next_if(|tx| tx.sseq == *sseq).is_none())
+    }
+
+    fn handle_server_error(&mut self, error: &PushPullError) -> DatatypeErrorWithAction {
+        let error_with_action = error.to_datatype_error().mapping();
+        let preserve_state = matches!(
+            error_with_action.error,
+            DatatypeError::CollectionPolicyViolation(_)
+        ) || matches!(
+            error_with_action.recovery,
+            RecoveryAction::Resubscribe | RecoveryAction::ResubscribeWithBackOff
+        );
+        if !preserve_state {
+            self.mutable.set_state(self.pulled_ppp.state);
+        }
+        error_with_action
+    }
+
+    fn validate_success_response(&mut self) -> Result<(), DatatypeErrorWithAction> {
         self.skip = self
             .pulled_ppp
             .validate_pull_response(
@@ -95,103 +114,42 @@ impl<'a> PullHandler<'a> {
                 self.continue_sync,
             )
             .map_err(|error| error.to_datatype_error().mapping())?;
-        Ok(true)
-    }
 
-    fn process_illegal_state_response(
-        &self,
-        old: DatatypeState,
-        new: DatatypeState,
-    ) -> Result<(), DatatypeErrorWithAction> {
-        Err(
-            DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(
-                msg::illegal_response_state(new, old),
-            ))
-            .mapping(),
-        )
-    }
-
-    fn handle_error_and_datatype_state(&mut self) -> Result<(), DatatypeErrorWithAction> {
-        self.new_state = self.pulled_ppp.state;
-        if let Some(sppe) = self.pulled_ppp.error.as_ref() {
-            let error = sppe.to_datatype_error().mapping();
-            if matches!(error.error, DatatypeError::CollectionPolicyViolation(_))
-                || matches!(
-                    error.recovery,
-                    RecoveryAction::Resubscribe | RecoveryAction::ResubscribeWithBackOff
-                )
-            {
-                self.new_state = self.old_state;
-            }
-            return Err(error);
+        let new_state = self.pulled_ppp.state;
+        let expected = match self.old_state {
+            DatatypeState::Creating
+            | DatatypeState::Subscribing
+            | DatatypeState::SubscribingOrCreating
+            | DatatypeState::Subscribed => DatatypeState::Subscribed,
+            DatatypeState::Unsubscribing if self.continue_sync => DatatypeState::Unsubscribing,
+            DatatypeState::Unsubscribing => DatatypeState::Disabled,
+            DatatypeState::Deleting | DatatypeState::Disabled => todo!(),
+        };
+        if new_state != expected {
+            self.mutable.set_state(DatatypeState::Disabled);
+            return Err(
+                DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(
+                    msg::illegal_response_state(new_state, self.old_state),
+                ))
+                .mapping(),
+            );
         }
-
-        match self.old_state {
-            DatatypeState::Creating => {
-                if self.pulled_ppp.state != DatatypeState::Subscribed {
-                    self.new_state = DatatypeState::Disabled;
-                    self.process_illegal_state_response(self.old_state, self.pulled_ppp.state)?;
-                }
-                self.is_created = true;
-            }
-            DatatypeState::Subscribing => {
-                if self.pulled_ppp.state != DatatypeState::Subscribed {
-                    self.new_state = DatatypeState::Disabled;
-                    self.process_illegal_state_response(self.old_state, self.pulled_ppp.state)?;
-                }
-                self.enqueue_step(Self::apply_subscribe_response);
-            }
-            DatatypeState::SubscribingOrCreating => {
-                if self.pulled_ppp.state != DatatypeState::Subscribed {
-                    self.new_state = DatatypeState::Disabled;
-                    self.process_illegal_state_response(self.old_state, self.pulled_ppp.state)?;
-                }
-                if !self.mutable.needs_snapshot
-                    && self.pulled_ppp.snapshot_transaction.is_none()
-                    && self.pulled_ppp.duid == self.mutable.attr.get_duid()
-                {
-                    self.is_created = true;
-                } else {
-                    self.enqueue_step(Self::apply_subscribe_response);
-                }
-            }
-            DatatypeState::Subscribed => {
-                if self.pulled_ppp.state != DatatypeState::Subscribed {
-                    self.new_state = DatatypeState::Disabled;
-                    self.process_illegal_state_response(self.old_state, self.pulled_ppp.state)?;
-                }
-            }
-            DatatypeState::Unsubscribing => {
-                let expected = if self.continue_sync {
-                    DatatypeState::Unsubscribing
-                } else {
-                    DatatypeState::Disabled
-                };
-                if self.pulled_ppp.state != expected {
-                    self.new_state = DatatypeState::Disabled;
-                    self.process_illegal_state_response(self.old_state, self.pulled_ppp.state)?;
-                }
-            }
-            DatatypeState::Deleting => {
-                todo!()
-            }
-            DatatypeState::Disabled => {
-                todo!()
-            }
-        }
-
-        if self.new_state != self.old_state {
-            add_span_event!("changeState", "old" => format!("{}", self.old_state), "new" => format!("{}", self.new_state));
+        if new_state != self.old_state {
+            add_span_event!("changeState", "old" => format!("{}", self.old_state), "new" => format!("{}", new_state));
         }
         Ok(())
     }
 
-    fn enqueue_step(&mut self, step: PendingStep<'a>) {
-        self.pending_steps.push(step);
+    fn is_subscribe_response(&self) -> bool {
+        self.old_state == DatatypeState::Subscribing
+            || (self.old_state == DatatypeState::SubscribingOrCreating
+                && (self.mutable.needs_snapshot
+                    || self.pulled_ppp.has_snapshot()
+                    || self.pulled_ppp.duid != self.mutable.attr.get_duid()))
     }
 
     fn apply_subscribe_response(&mut self) -> Result<(), DatatypeErrorWithAction> {
-        if self.mutable.needs_snapshot && self.pulled_ppp.snapshot_transaction.is_none() {
+        if self.mutable.needs_snapshot && !self.pulled_ppp.has_snapshot() {
             return Err(
                 DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(
                     msg::RESUBSCRIBE_REQUIRES_SNAPSHOT.into(),
@@ -199,7 +157,7 @@ impl<'a> PullHandler<'a> {
                 .mapping(),
             );
         }
-        if let Some(snapshot_tx) = self.pulled_ppp.snapshot_transaction.take() {
+        if let Some(snapshot_tx) = self.pulled_ppp.snapshot_transaction.as_deref() {
             self.mutable
                 .apply_snapshot_transaction(snapshot_tx)
                 .map_err(|e| e.mapping())?;
@@ -214,22 +172,6 @@ impl<'a> PullHandler<'a> {
                 .execute_remote_transaction(tx)
                 .map_err(|e| e.mapping())?;
         }
-        Ok(())
-    }
-
-    fn sync_checkpoint(&mut self) -> Result<(), DatatypeErrorWithAction> {
-        self.mutable
-            .checkpoint
-            .check_with(&self.pulled_ppp.checkpoint);
-        Ok(())
-    }
-
-    fn commit(&mut self) -> Result<(), DatatypeErrorWithAction> {
-        let steps = std::mem::take(&mut self.pending_steps);
-        for step in steps {
-            step(self)?;
-        }
-        self.mutable.set_state(self.new_state);
         Ok(())
     }
 }
@@ -247,7 +189,7 @@ mod tests_push_handlers {
             common::new_attribute, mutable::MutableDatatype, pull_handler::PullHandler,
             push_buffer::PushBuffer,
         },
-        operations::{MemoryMeasurable, Operation, transaction::Transaction},
+        operations::{Operation, transaction::Transaction},
         types::{
             checkpoint::CheckPoint, operation_context::OperationContext,
             push_pull_pack::PushPullPack, uid::Cuid,
@@ -293,7 +235,7 @@ mod tests_push_handlers {
         }
         mutable.apply_action(crate::errors::datatypes::RecoveryAction::Resubscribe);
         let generation = mutable.sub_gen;
-        PullHandler::new(&mut stale, &mut mutable, 3, false)
+        PullHandler::new(&stale, &mut mutable, 3, false)
             .apply()
             .unwrap();
         assert_eq!(mutable.sub_gen, generation);
@@ -308,14 +250,14 @@ mod tests_push_handlers {
         let mut mutable = buffered_counter();
         let mut accepted = response(&mutable, CheckPoint::new(3, 3));
         accepted.sseq_gc_safe = 2;
-        PullHandler::new(&mut accepted, &mut mutable, 3, false)
+        PullHandler::new(&accepted, &mut mutable, 3, false)
             .apply()
             .unwrap();
         assert_eq!(mutable.sseq_gc_safe, 3);
         let mut invalid = response(&mutable, CheckPoint::new(3, 3));
         invalid.sseq_gc_safe = 4;
         assert!(
-            PullHandler::new(&mut invalid, &mut mutable, 3, false)
+            PullHandler::new(&invalid, &mut mutable, 3, false)
                 .apply()
                 .is_err()
         );
@@ -332,7 +274,7 @@ mod tests_push_handlers {
         failed.error =
             Some(crate::errors::push_pull::PushPullError::ServerInternalError("retry".into()));
         assert!(
-            PullHandler::new(&mut failed, &mut mutable, 3, false)
+            PullHandler::new(&failed, &mut mutable, 3, false)
                 .apply()
                 .is_err()
         );
@@ -347,8 +289,8 @@ mod tests_push_handlers {
         let weak: Vec<_> = mutable.push_buffer.iter().map(Arc::downgrade).collect();
         let tx_size = mutable.push_buffer.iter().next().unwrap().size();
         for acknowledged in [1, 1, 3, 3] {
-            let mut response = response(&mutable, CheckPoint::new(acknowledged, acknowledged));
-            PullHandler::new(&mut response, &mut mutable, 3, false)
+            let response = response(&mutable, CheckPoint::new(acknowledged, acknowledged));
+            PullHandler::new(&response, &mut mutable, 3, false)
                 .apply()
                 .unwrap();
             assert_eq!(
@@ -396,15 +338,15 @@ mod tests_push_handlers {
         #[case] has_more: bool,
     ) {
         let mut mutable = buffered_counter();
-        let mut first = response(&mutable, CheckPoint::new(1, 1));
-        PullHandler::new(&mut first, &mut mutable, 3, false)
+        let first = response(&mutable, CheckPoint::new(1, 1));
+        PullHandler::new(&first, &mut mutable, 3, false)
             .apply()
             .unwrap();
         let memory = mutable.push_buffer.mem_size;
         let mut invalid = response(&mutable, checkpoint);
         invalid.has_more = has_more;
         assert!(
-            PullHandler::new(&mut invalid, &mut mutable, 3, false)
+            PullHandler::new(&invalid, &mut mutable, 3, false)
                 .apply()
                 .is_err()
         );
@@ -432,7 +374,7 @@ mod tests_push_handlers {
         invalid.push_operation(Operation::new_snapshot(Vec::new().into_boxed_slice()));
         failed.transactions.push(Arc::new(invalid));
         assert!(
-            PullHandler::new(&mut failed, &mut mutable, 3, false)
+            PullHandler::new(&failed, &mut mutable, 3, false)
                 .apply()
                 .is_err()
         );
@@ -447,8 +389,8 @@ mod tests_push_handlers {
             retry.iter().map(|tx| tx.cseq).collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
-        let mut successful = response(&mutable, CheckPoint::new(3, 3));
-        PullHandler::new(&mut successful, &mut mutable, 3, false)
+        let successful = response(&mutable, CheckPoint::new(3, 3));
+        PullHandler::new(&successful, &mut mutable, 3, false)
             .apply()
             .unwrap();
         assert_eq!(mutable.checkpoint, CheckPoint::new(3, 3));
@@ -475,10 +417,16 @@ mod tests_push_handlers {
         mutable
             .execute_local_operation(Operation::new_map_put("k".into(), b"1".as_slice().into()))
             .unwrap();
+        mutable
+            .execute_local_operation(Operation::new_map_put("own".into(), b"1".as_slice().into()))
+            .unwrap();
+        mutable
+            .execute_local_operation(Operation::new_map_remove("own".into()))
+            .unwrap();
         mutable.end_transaction(None, true).unwrap();
         let writer = Cuid::new();
         let mut pack = response(&mutable, CheckPoint::new(3, 1));
-        // Server sequence 1 acknowledges the local Put. The next two belong to the peer.
+        // Server sequence 1 acknowledges the local transaction. The next two belong to the peer.
         pack.transactions.push(remote_tx(
             &writer,
             2,
@@ -492,24 +440,26 @@ mod tests_push_handlers {
             Operation::new_map_put("k".into(), b"2".as_slice().into()),
         ));
         assert!(
-            PullHandler::new(&mut pack, &mut mutable, 1, false)
+            PullHandler::new(&pack, &mut mutable, 1, false)
                 .apply()
                 .is_err()
         );
         let map = mutable.crdt.as_map().unwrap();
         assert!(!map.contains_key("k"));
         assert_eq!(map.tombstone_sseq("k"), Some(2));
+        assert_eq!(map.tombstone_sseq("own"), None);
         assert_eq!(mutable.checkpoint, CheckPoint::default());
         assert_eq!(mutable.push_buffer.iter().count(), 1);
         assert_eq!(mutable.sseq_gc_safe, 0);
 
         pack.transactions[1] = remote_tx(&writer, 3, 3, Operation::new_map_remove("other".into()));
-        PullHandler::new(&mut pack, &mut mutable, 1, false)
+        PullHandler::new(&pack, &mut mutable, 1, false)
             .apply()
             .unwrap();
         let map = mutable.crdt.as_map().unwrap();
         assert_eq!(map.tombstone_sseq("k"), Some(2));
         assert_eq!(map.tombstone_sseq("other"), Some(3));
+        assert_eq!(map.tombstone_sseq("own"), Some(1));
         assert_eq!(mutable.checkpoint, CheckPoint::new(3, 1));
         assert!(mutable.push_buffer.is_empty());
         assert_eq!(mutable.sseq_gc_safe, 3);
@@ -545,7 +495,7 @@ mod tests_push_handlers {
             ),
             remote_tx(&writer, 5, 5, Operation::new_map_remove("gone".into())),
         ];
-        PullHandler::new(&mut pack, &mut mutable, 0, false)
+        PullHandler::new(&pack, &mut mutable, 0, false)
             .apply()
             .unwrap();
         let map = mutable.crdt.as_map().unwrap();
@@ -569,7 +519,7 @@ mod tests_push_handlers {
             .iter()
             .map(|&sseq| remote_tx(&writer, sseq, 1, Operation::new_counter_increase(10)))
             .collect();
-        let err = PullHandler::new(&mut pack, &mut mutable, 3, false)
+        let err = PullHandler::new(&pack, &mut mutable, 3, false)
             .apply()
             .unwrap_err();
         let expected = if sequences.len() == 1 {
@@ -588,7 +538,7 @@ mod tests_push_handlers {
     fn can_reject_a_response_for_another_datatype_or_client() {
         let mut mutable = buffered_counter();
         let pack = || response(&mutable, CheckPoint::new(3, 3));
-        for mut invalid in [
+        for invalid in [
             PushPullPack {
                 key: "another".into(),
                 ..pack()
@@ -610,7 +560,7 @@ mod tests_push_handlers {
                 ..pack()
             },
         ] {
-            let err = PullHandler::new(&mut invalid, &mut mutable, 3, false)
+            let err = PullHandler::new(&invalid, &mut mutable, 3, false)
                 .apply()
                 .unwrap_err();
             assert!(
@@ -642,7 +592,7 @@ mod tests_push_handlers {
             pack.transactions
                 .push(remote_tx(&writer, 1, 1, Operation::new_counter_increase(1)));
         }
-        let err = PullHandler::new(&mut pack, &mut mutable, 3, false)
+        let err = PullHandler::new(&pack, &mut mutable, 3, false)
             .apply()
             .unwrap_err();
         assert!(
@@ -680,7 +630,7 @@ mod tests_push_handlers {
                 invalid,
             ];
             assert!(
-                PullHandler::new(&mut pack, &mut mutable, 3, false)
+                PullHandler::new(&pack, &mut mutable, 3, false)
                     .apply()
                     .is_err()
             );

@@ -12,7 +12,7 @@ use crate::{
     connectivity::local_collection_config::LocalCollectionConfig,
     datatypes::{Crdt, common::Attribute, event_loop::Event, wired::WiredDatatype},
     errors::{connectivity::ConnectivityError, messages::sync as msg, push_pull::PushPullError},
-    operations::{MemoryMeasurable, Operation, transaction::Transaction},
+    operations::{Operation, transaction::Transaction},
     types::{
         checkpoint::CheckPoint,
         common::ArcStr,
@@ -413,7 +413,7 @@ impl LocalDatatypeServer {
         // Only a new subscription or transaction-free creation needs insertion; neither has accepted client transactions.
         let checkpoint = self.synced.get_or_insert_checkpoint(pushed, initial);
         // A bootstrap push has not applied the snapshot that this pull will provide.
-        if pulled.snapshot_transaction.is_none() {
+        if !pulled.has_snapshot() {
             checkpoint.sseq_at_client = checkpoint.sseq_at_client.max(pushed.checkpoint.sseq);
             checkpoint.sseq_gc_for_client = checkpoint.sseq_gc_for_client.max(pushed.sseq_gc_safe);
         }

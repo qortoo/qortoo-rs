@@ -140,7 +140,7 @@ impl WiredDatatype {
 
         self.with_transaction_gate(|mutable| {
             let mut pull_handler =
-                PullHandler::new(&mut pulled_ppp, mutable, sent_cseq, pushing_ppp.has_more);
+                PullHandler::new(&pulled_ppp, mutable, sent_cseq, pushing_ppp.has_more);
             pull_handler.apply()
         })
     }

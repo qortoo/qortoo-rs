@@ -2,8 +2,6 @@ use std::fmt::{Debug, Formatter};
 
 use derive_more::Display;
 
-use super::memory::MemoryMeasurable;
-
 mod counter;
 mod map;
 mod snapshot;
@@ -13,6 +11,13 @@ pub use counter::CounterIncreaseBody;
 pub use map::{MapPutBody, MapRemoveBody};
 pub use snapshot::SnapshotBody;
 pub use variable::VariableSetBody;
+
+pub(crate) trait OperationBodyProperties {
+    fn size(&self) -> u64;
+
+    /// Returns the key for which applying this operation can create a tombstone.
+    fn tombstone_key(&self) -> Option<&str>;
+}
 
 #[derive(Clone, Display, PartialEq, Eq)]
 pub enum OperationBody {
@@ -34,7 +39,7 @@ impl Debug for OperationBody {
     }
 }
 
-impl MemoryMeasurable for OperationBody {
+impl OperationBodyProperties for OperationBody {
     fn size(&self) -> u64 {
         match self {
             OperationBody::CounterIncrease(body) => body.size(),
@@ -42,6 +47,16 @@ impl MemoryMeasurable for OperationBody {
             OperationBody::Snapshot(body) => body.size(),
             OperationBody::MapPut(body) => body.size(),
             OperationBody::MapRemove(body) => body.size(),
+        }
+    }
+
+    fn tombstone_key(&self) -> Option<&str> {
+        match self {
+            OperationBody::CounterIncrease(body) => body.tombstone_key(),
+            OperationBody::VariableSet(body) => body.tombstone_key(),
+            OperationBody::Snapshot(body) => body.tombstone_key(),
+            OperationBody::MapPut(body) => body.tombstone_key(),
+            OperationBody::MapRemove(body) => body.tombstone_key(),
         }
     }
 }

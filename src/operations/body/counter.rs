@@ -1,7 +1,7 @@
 use derive_more::Display;
 
-use super::OperationBody;
-use crate::operations::{MemoryMeasurable, Operation};
+use super::{OperationBody, OperationBodyProperties};
+use crate::operations::Operation;
 
 #[derive(Debug, Clone, Display, PartialEq, Eq)]
 #[display("(delta={delta})")]
@@ -15,9 +15,13 @@ impl CounterIncreaseBody {
     }
 }
 
-impl MemoryMeasurable for CounterIncreaseBody {
+impl OperationBodyProperties for CounterIncreaseBody {
     fn size(&self) -> u64 {
         size_of::<i64>() as u64
+    }
+
+    fn tombstone_key(&self) -> Option<&str> {
+        None
     }
 }
 

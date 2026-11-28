@@ -62,6 +62,10 @@ impl PushPullPack {
         }
     }
 
+    pub(crate) fn has_snapshot(&self) -> bool {
+        self.snapshot_transaction.is_some()
+    }
+
     /// Validates a successful Pull against client progress and returns the number of transactions to skip.
     pub(crate) fn validate_pull_response(
         &self,
@@ -71,7 +75,7 @@ impl PushPullPack {
         sent_cseq: u64,
         continue_sync: bool,
     ) -> Result<usize, PushPullError> {
-        let bootstrap = self.snapshot_transaction.is_some()
+        let bootstrap = self.has_snapshot()
             && matches!(
                 client_state,
                 DatatypeState::Subscribing | DatatypeState::SubscribingOrCreating
@@ -86,7 +90,7 @@ impl PushPullPack {
                 msg::RESPONSE_IDENTITY_MISMATCH.into(),
             ));
         }
-        if self.snapshot_transaction.is_some() && (!bootstrap || !self.transactions.is_empty()) {
+        if self.has_snapshot() && (!bootstrap || !self.transactions.is_empty()) {
             return Err(PushPullError::ProtocolViolation(
                 msg::UNEXPECTED_RESPONSE_SNAPSHOT.into(),
             ));
@@ -103,7 +107,7 @@ impl PushPullPack {
                 msg::invalid_response_checkpoint(new, applied, sent_cseq),
             ));
         }
-        if self.snapshot_transaction.is_some() {
+        if self.has_snapshot() {
             return Ok(0);
         }
         let expected_new_count = (new.sseq - applied.sseq) - (new.cseq - applied.cseq);
@@ -202,7 +206,7 @@ impl Display for PushPullPack {
             attr.push_str("rw");
         }
 
-        if self.snapshot_transaction.is_some() {
+        if self.has_snapshot() {
             attr.push_str("|sn");
         }
 

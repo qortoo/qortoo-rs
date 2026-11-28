@@ -5,7 +5,7 @@ use std::{
 
 use chrono::Local;
 
-use super::{body::OperationBody, memory::MemoryMeasurable};
+use super::body::{OperationBody, OperationBodyProperties};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Operation {
@@ -15,6 +15,14 @@ pub struct Operation {
 }
 
 impl Operation {
+    pub(crate) fn size(&self) -> u64 {
+        (size_of::<u64>() + size_of::<SystemTime>()) as u64 + self.body.size()
+    }
+
+    pub(crate) fn tombstone_key(&self) -> Option<&str> {
+        self.body.tombstone_key()
+    }
+
     pub fn new(body: OperationBody) -> Self {
         Self {
             lamport: Default::default(),
@@ -45,19 +53,13 @@ impl Display for Operation {
     }
 }
 
-impl MemoryMeasurable for Operation {
-    fn size(&self) -> u64 {
-        (size_of::<u64>() + size_of::<SystemTime>()) as u64 + self.body.size()
-    }
-}
-
 #[cfg(test)]
 mod tests_operation {
     use std::time::SystemTime;
 
     use tracing::info;
 
-    use crate::operations::{MemoryMeasurable, Operation};
+    use super::*;
 
     #[test]
     fn can_new_and_print_operations() {
@@ -71,6 +73,21 @@ mod tests_operation {
         let snap_op = Operation::new_snapshot(hello_bytes);
         assert_eq!(format!("{snap_op}"), format!("{snap_op:?}"));
         info!("{snap_op} vs. {snap_op:?}");
+    }
+
+    #[test]
+    fn can_identify_the_target_of_a_tombstone_creating_operation() {
+        let remove = Operation::new_map_remove("key".into());
+        assert_eq!(remove.tombstone_key(), Some("key"));
+
+        for operation in [
+            Operation::new_map_put("key".into(), Box::default()),
+            Operation::new_counter_increase(1),
+            Operation::new_variable_set(Box::default()),
+            Operation::new_snapshot(Box::default()),
+        ] {
+            assert_eq!(operation.tombstone_key(), None);
+        }
     }
 
     #[test]

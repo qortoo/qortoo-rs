@@ -528,8 +528,6 @@ fn can_keep_syncing_when_a_new_subscription_exceeds_the_snapshot_limit() {
 
 #[test]
 fn can_subscribe_with_one_snapshot_larger_than_the_batch_target() {
-    use crate::operations::MemoryMeasurable;
-
     let f = TestFixture::new(get_test_ids!());
     let mut writer = snapshot_write_options();
     writer.compression = crate::SnapshotCompression::None;

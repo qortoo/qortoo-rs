@@ -26,6 +26,12 @@ impl TimedNode {
         LOGICAL_OVERHEAD_BYTES.checked_add(value_bytes)
     }
 
+    pub(super) fn acknowledge_remove(&mut self, timestamp: &Timestamp, sseq: u64) {
+        if self.v.is_none() && self.ts == *timestamp && self.tombstone_sseq.is_none() {
+            self.tombstone_sseq = Some(sseq);
+        }
+    }
+
     pub(super) fn validate_local_timestamp(
         &self,
         timestamp: &Timestamp,

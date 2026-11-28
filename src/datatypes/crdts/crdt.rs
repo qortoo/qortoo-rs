@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use derive_more::Display;
 
 use super::{
@@ -78,6 +80,17 @@ impl Crdt {
             Crdt::Counter(c) => c.execute_local_operation(context),
             Crdt::Variable(v) => v.execute_local_operation(context),
             Crdt::Map(m) => m.execute_local_operation(context),
+        }
+    }
+
+    pub(crate) fn acknowledge_local_transactions(
+        &mut self,
+        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
+    ) {
+        if let Self::Map(map) = self {
+            for (tx, sseq) in transactions {
+                map.acknowledge_local_removes(&tx, sseq);
+            }
         }
     }
 

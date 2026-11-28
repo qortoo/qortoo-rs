@@ -528,6 +528,10 @@ client sequence advance, since the server omits the client’s own writes.
 When applying the remaining transactions, the client records each winning Remove’s
 server sequence on its tombstone. A stale or duplicate Remove leaves the current entry unchanged. If a later operation fails, earlier deletions keep
 their approvals. The checkpoint, push buffer, and GC acknowledgement advance only
-after successful response processing.
+after successful response processing. On a successful page without a snapshot, the
+client pairs the acknowledged local transactions in buffer order with the server sequences
+missing from the new remote suffix. Each local Map Remove in a transaction receives that
+transaction's sequence if its key, Lamport time, and writer still identify the current
+tombstone. A later Put or Remove therefore keeps its own state across a retry.
 Subscription expiry belongs to a future server backend. A GC boundary is not by itself
 permission to delete arbitrary CRDT metadata.

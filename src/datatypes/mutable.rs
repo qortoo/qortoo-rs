@@ -80,10 +80,20 @@ impl MutableDatatype {
         self.set_state(DatatypeState::Disabled);
     }
 
-    pub fn apply_snapshot_transaction(
-        &mut self,
-        tx: Arc<Transaction>,
-    ) -> Result<(), DatatypeError> {
+    /// Reclaims acknowledged writes and records the GC boundary once the buffer is empty.
+    pub(super) fn finish_pull(&mut self, local_sseqs: impl Iterator<Item = u64>) {
+        let acknowledged = self.push_buffer.deque(self.checkpoint.cseq);
+        // A validated history page supplies one sseq per dequeued transaction, in cseq order.
+        // A snapshot supplies none: reclaim the writes without assigning tombstone sseqs.
+        self.crdt
+            .acknowledge_local_transactions(acknowledged.into_iter().zip(local_sseqs));
+        if self.push_buffer.is_empty() {
+            self.sseq_gc_safe = self.checkpoint.sseq;
+        }
+        self.needs_snapshot = false;
+    }
+
+    pub fn apply_snapshot_transaction(&mut self, tx: &Transaction) -> Result<(), DatatypeError> {
         if tx.operations.is_empty() {
             return Err(DatatypeError::ServerRejected(
                 ServerRejectReason::ProtocolViolation(msg::NO_SNAPSHOT_OPERATION.to_owned()),
@@ -276,7 +286,6 @@ impl MutableDatatype {
 
 #[cfg(test)]
 mod tests_mutable_datatype {
-    use std::sync::Arc;
 
     use tracing::instrument;
 
@@ -576,9 +585,7 @@ mod tests_mutable_datatype {
         let mut operation = Operation::new_snapshot(Box::from(b"invalid".as_slice()));
         operation.set_lamport(99);
         snapshot.push_operation(operation);
-        let error = mutable
-            .apply_snapshot_transaction(Arc::new(snapshot))
-            .unwrap_err();
+        let error = mutable.apply_snapshot_transaction(&snapshot).unwrap_err();
         assert!(matches!(
             &error,
             DatatypeError::SnapshotDecode(SnapshotErrorReason::Invalid)

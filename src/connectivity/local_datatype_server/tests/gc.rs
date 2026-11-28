@@ -247,3 +247,105 @@ fn can_preserve_backend_state_when_the_server_sequence_is_exhausted() {
     assert!(server.synced.history.is_empty());
     assert!(server.synced.checkpoints.is_empty());
 }
+
+#[test]
+fn can_acknowledge_local_map_removes_across_lost_and_paginated_pulls() {
+    let f = TestFixture::new(get_test_ids!());
+    let client = f.client("writer");
+    let map = client.create_datatype(f.key.clone()).build_map().unwrap();
+    map.transaction("seed", |map| {
+        for key in ["x", "y", "z", "w"] {
+            map.put(key, &1)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    map.sync().unwrap(); // sseq 1
+    let reader = f.client("peer");
+    let peer = reader
+        .subscribe_datatype(f.key.clone())
+        .build_map()
+        .unwrap();
+    peer.sync().unwrap();
+    // These two peer writes cannot share a Pull page.
+    let tag = "p".repeat(crate::defaults::DEFAULT_MAX_TRANSMISSION_BYTES as usize / 2 + 1);
+    let write_peer = || {
+        peer.transaction(tag.clone(), |map| {
+            map.put("peer", &1)?;
+            Ok(())
+        })
+        .unwrap();
+        peer.sync().unwrap();
+    };
+    write_peer(); // sseq 2
+    map.transaction("remove", |map| {
+        for key in ["x", "y", "z", "w"] {
+            map.remove(key)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    let wired = f
+        .server()
+        .read()
+        .get_wired_datatype(&client.get_cuid())
+        .unwrap();
+    let approval = |key: &str| {
+        wired
+            .core
+            .mutable
+            .read()
+            .crdt
+            .as_map()
+            .unwrap()
+            .tombstone_sseq(key)
+    };
+    let interceptor = f.interceptor(&client);
+    interceptor.set_after_pull(|pull| {
+        assert_eq!(pull.checkpoint, CheckPoint::new(3, 2));
+        Err(ConnectivityError::TimedOut("lost response".into())
+            .to_datatype_error()
+            .mapping())
+    });
+    assert!(map.sync().is_err());
+    assert_eq!(approval("x"), None);
+    write_peer(); // sseq 4, between the two local transactions
+    map.transaction("replace", |map| {
+        map.put("y", &2)?;
+        map.put("z", &2)?;
+        map.remove("z")?;
+        Ok(())
+    })
+    .unwrap();
+
+    // Let the retry apply the first page, then lose the second.
+    interceptor.set_after_pull(|pull| {
+        if pull.has_more {
+            assert_eq!(pull.checkpoint, CheckPoint::new(3, 2));
+            Ok(())
+        } else {
+            assert_eq!(pull.checkpoint, CheckPoint::new(5, 3));
+            Err(ConnectivityError::TimedOut("lost second page".into())
+                .to_datatype_error()
+                .mapping())
+        }
+    });
+    assert!(map.sync().is_err());
+    assert_eq!(approval("x"), Some(3));
+    assert_eq!(approval("w"), Some(3));
+    assert!(map.contains_key("y"));
+    assert_eq!(approval("y"), None);
+    assert_eq!(approval("z"), None);
+
+    // The retry now covers remote 4, local 5, and remote 6 on the same page.
+    peer.put("tail", &1).unwrap();
+    peer.sync().unwrap();
+    interceptor.set_after_pull(|pull| {
+        assert_eq!(pull.checkpoint, CheckPoint::new(6, 3));
+        Ok(())
+    });
+    map.sync().unwrap();
+    assert_eq!(approval("z"), Some(5));
+    assert_eq!(approval("x"), Some(3));
+}

@@ -6,7 +6,10 @@ LocalConnectivity records the server sequence of an accepted deletion on the mat
 backend tombstone. The backend publishes that approval with the successful write batch.
 A client records the server sequence when it applies a winning remote deletion.
 Replaying the same deletion preserves the tombstone and its sequence.
-Approval of local writes and snapshot tombstones, and physical reclamation, remain pending.
+After a successful Pull page, the client records the exact server sequence of each
+acknowledged local Remove whose key and timestamp still match the current tombstone.
+See [connectivity](connectivity.md) for the page acknowledgement contract.
+Snapshot tombstone approval and physical reclamation remain pending.
 
 ```rust
 let map = client.subscribe_or_create_datatype("settings").build_map()?;

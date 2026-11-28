@@ -2,7 +2,7 @@ use std::fmt::{Debug, Display, Formatter};
 
 use crate::{
     DataType,
-    operations::{MemoryMeasurable, Operation, body::OperationBody},
+    operations::{Operation, body::OperationBody},
     types,
     types::{operation_id::OperationId, uid::Cuid},
 };
@@ -26,6 +26,15 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    pub(crate) fn size(&self) -> u64 {
+        let op_size: u64 = self.operations.iter().map(|op| op.size()).sum();
+        let tag_size: u64 = match &self.tag {
+            Some(s) => s.len() as u64,
+            None => 0,
+        };
+        TRANSACTION_CONSTANT_SIZE + tag_size + op_size
+    }
+
     pub fn new(cuid: &Cuid, cseq: u64) -> Self {
         Self {
             cuid: cuid.clone(),
@@ -127,23 +136,12 @@ impl Display for Transaction {
     }
 }
 
-impl MemoryMeasurable for Transaction {
-    fn size(&self) -> u64 {
-        let op_size: u64 = self.operations.iter().map(|op| op.size()).sum();
-        let tag_size: u64 = match &self.tag {
-            Some(s) => s.len() as u64,
-            None => 0,
-        };
-        TRANSACTION_CONSTANT_SIZE + tag_size + op_size
-    }
-}
-
 #[cfg(test)]
 mod tests_transaction {
     use tracing::info;
 
     use super::{OperationId, TRANSACTION_CONSTANT_SIZE, Transaction};
-    use crate::operations::{MemoryMeasurable, Operation};
+    use crate::operations::Operation;
 
     #[test]
     fn can_debug_and_display_transaction() {
