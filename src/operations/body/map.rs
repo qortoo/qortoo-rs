@@ -2,8 +2,8 @@ use std::fmt::{Debug, Formatter};
 
 use derive_more::Display;
 
-use super::OperationBody;
-use crate::operations::{MemoryMeasurable, Operation};
+use super::{OperationBody, OperationBodyProperties};
+use crate::operations::Operation;
 
 #[derive(Clone, Display, PartialEq, Eq)]
 #[display("(key_size:{}, value_size:{})", key.len(), value.len())]
@@ -35,15 +35,23 @@ impl Debug for MapRemoveBody {
     }
 }
 
-impl MemoryMeasurable for MapPutBody {
+impl OperationBodyProperties for MapPutBody {
     fn size(&self) -> u64 {
         (self.key.len() + self.value.len()) as u64
     }
+
+    fn tombstone_key(&self) -> Option<&str> {
+        None
+    }
 }
 
-impl MemoryMeasurable for MapRemoveBody {
+impl OperationBodyProperties for MapRemoveBody {
     fn size(&self) -> u64 {
         self.key.len() as u64
+    }
+
+    fn tombstone_key(&self) -> Option<&str> {
+        Some(&self.key)
     }
 }
 

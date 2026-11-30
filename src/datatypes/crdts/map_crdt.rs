@@ -5,12 +5,15 @@ use std::{
 
 use rpds::RedBlackTreeMapSync;
 
-use super::{LocalOperationOutcome, RollbackAction, timed_node::TimedNode};
+use super::{LocalOperationOutcome, RollbackAction, crdt::GarbageCollect, timed_node::TimedNode};
 use crate::{
     DatatypeError,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
-    operations::body::OperationBody,
+    operations::{
+        body::{OperationBody, OperationBodyProperties},
+        transaction::Transaction,
+    },
     types::{operation_context::OperationContext, timestamp::Timestamp},
     utils::json::decode_json_value,
 };
@@ -159,8 +162,7 @@ impl MapCrdt {
         context: &OperationContext<'_>,
     ) -> Result<LocalOperationOutcome, DatatypeError> {
         let (key, _) = context.map_input()?;
-        if matches!(context.body(), OperationBody::MapRemove(_)) && self.shared_value(key).is_none()
-        {
+        if context.body().tombstone_key().is_some() && self.shared_value(key).is_none() {
             return Ok(LocalOperationOutcome::NoOp {
                 return_value: ReturnType::Map(None),
             });
@@ -173,7 +175,7 @@ impl MapCrdt {
             OperationBody::MapPut(body) => {
                 self.put(key.clone(), body.value.as_ref(), context.timestamp())
             }
-            OperationBody::MapRemove(_) => self.remove(key.clone(), context.timestamp()),
+            OperationBody::MapRemove(_) => self.remove(key.clone(), context.timestamp(), None),
             _ => return Err(execution_error(msg::UNSUPPORTED_OPERATION)),
         }?;
         let previous_value = previous.as_ref().and_then(|entry| entry.v.clone());
@@ -198,11 +200,16 @@ impl MapCrdt {
                 self.put(key.into(), body.value.as_ref(), context.timestamp())?;
             }
             OperationBody::MapRemove(_) => {
-                self.remove(key.into(), context.timestamp())?;
+                self.remove(key.into(), context.timestamp(), context.sseq)?;
             }
             _ => return Err(execution_error(msg::UNSUPPORTED_OPERATION)),
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tombstone_sseq(&self, key: &str) -> Option<u64> {
+        self.entries.get(key)?.tombstone_sseq
     }
 
     fn put(
@@ -216,7 +223,7 @@ impl MapCrdt {
             Some(TimedNode {
                 ts: timestamp.clone(),
                 v: Some(Arc::from(value)),
-                approved_sseq_upper: None,
+                tombstone_sseq: None,
             }),
         )
     }
@@ -225,13 +232,14 @@ impl MapCrdt {
         &mut self,
         key: Arc<str>,
         timestamp: &Timestamp,
+        tombstone_sseq: Option<u64>,
     ) -> Result<Option<TimedNode>, DatatypeError> {
         self.replace(
             key,
             Some(TimedNode {
                 ts: timestamp.clone(),
                 v: None,
-                approved_sseq_upper: None,
+                tombstone_sseq,
             }),
         )
     }
@@ -242,6 +250,36 @@ impl MapCrdt {
     ) -> Result<(), DatatypeError> {
         self.replace(action.key, action.previous)?;
         Ok(())
+    }
+}
+
+impl GarbageCollect for MapCrdt {
+    fn acknowledge_local_tombstones(
+        &mut self,
+        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
+    ) {
+        for (tx, accepted_sseq) in transactions {
+            for op in tx.iter() {
+                if let Some(key) = op.tombstone_key()
+                    && let Some(entry) = self.entries.get_mut(key)
+                {
+                    entry.acknowledge_remove(&Timestamp::new(op.lamport, &tx.cuid), accepted_sseq);
+                }
+            }
+        }
+    }
+
+    fn collect_tombstones(&mut self, safe_sseq: u64) {
+        if self.tombstone_count == 0 || safe_sseq == 0 {
+            return;
+        }
+        // The persistent root keeps iteration valid while the current tree is updated.
+        for (key, entry) in self.entries.clone().iter() {
+            if entry.v.is_none() && entry.tombstone_sseq.is_some_and(|seq| seq <= safe_sseq) {
+                self.replace(key.clone(), None)
+                    .expect("removing an accounted entry can only decrease state size");
+            }
+        }
     }
 }
 

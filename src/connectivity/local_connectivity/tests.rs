@@ -426,7 +426,7 @@ fn can_keep_serving_snapshots_after_the_creator_unsubscribes() {
 #[test]
 fn can_write_snapshots_with_collection_options() {
     use crate::{
-        DataType, LocalConnectivity, SnapshotCompression, SnapshotWriteOptions,
+        DataType, LocalConnectivity, SnapshotCompression, SnapshotLimits, SnapshotWriteOptions,
         datatypes::{Crdt, datatype::DatatypeBlanket},
         operations::body::OperationBody,
         types::{push_pull_pack::PushPullPack, uid::Cuid},
@@ -477,7 +477,9 @@ fn can_write_snapshots_with_collection_options() {
         };
         assert_eq!(
             body.data,
-            Crdt::new(DataType::Counter).serialize(options).unwrap()
+            Crdt::new(DataType::Counter)
+                .serialize(options, SnapshotLimits::UNLIMITED)
+                .unwrap()
         );
     }
 }

@@ -1,8 +1,5 @@
-//! Snapshot writer choices and independent receiver limits.
-use crate::defaults::{
-    UPPER_LIMIT_SNAPSHOT_INPUT_BYTES, UPPER_LIMIT_SNAPSHOT_MAP_ENTRIES,
-    UPPER_LIMIT_SNAPSHOT_RAW_BYTES,
-};
+//! Snapshot writer choices and byte limits.
+use crate::defaults::{UPPER_LIMIT_SNAPSHOT_FRAME_BYTES, UPPER_LIMIT_SNAPSHOT_RAW_BYTES};
 
 /// Binary encoding of a revision-one snapshot payload.
 #[cfg_attr(
@@ -111,19 +108,25 @@ pub struct SnapshotWriteOptions {
     pub compression: SnapshotCompression,
 }
 
-/// Receiver policy, independent of the sender's writer choices.
+/// Byte limits for snapshot encoding and decoding.
 ///
-/// Zero rejects any positive size in the corresponding dimension. Limits are inclusive;
-/// they bound encoded bytes, raw bytes, and entry count, not peak heap usage.
-/// Defaults allow 129 MiB of input, 128 MiB of raw payload, and 1,000,000 Map entries.
+/// Limits are inclusive. Zero rejects any positive size in the corresponding dimension.
+/// Defaults allow a 129 MiB frame and a 128 MiB raw payload. Building or restoring a
+/// snapshot can use additional heap memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnapshotDecodeLimits {
+pub struct SnapshotLimits {
     /// Maximum complete snapshot size, including its header, in bytes.
-    pub max_input_bytes: usize,
+    pub max_frame_bytes: usize,
     /// Maximum decompressed payload size in bytes.
     pub max_raw_bytes: usize,
-    /// Maximum number of Map entries, including tombstones.
-    pub max_map_entries: usize,
+}
+
+#[cfg(test)]
+impl SnapshotLimits {
+    pub(crate) const UNLIMITED: Self = Self {
+        max_frame_bytes: usize::MAX,
+        max_raw_bytes: usize::MAX,
+    };
 }
 
 #[cfg(all(feature = "snapshot-bitcode", feature = "snapshot-zstd"))]
@@ -136,12 +139,11 @@ impl Default for SnapshotWriteOptions {
     }
 }
 
-impl Default for SnapshotDecodeLimits {
+impl Default for SnapshotLimits {
     fn default() -> Self {
         Self {
-            max_input_bytes: UPPER_LIMIT_SNAPSHOT_INPUT_BYTES,
+            max_frame_bytes: UPPER_LIMIT_SNAPSHOT_FRAME_BYTES,
             max_raw_bytes: UPPER_LIMIT_SNAPSHOT_RAW_BYTES,
-            max_map_entries: UPPER_LIMIT_SNAPSHOT_MAP_ENTRIES,
         }
     }
 }

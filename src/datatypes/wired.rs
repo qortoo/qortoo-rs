@@ -140,7 +140,7 @@ impl WiredDatatype {
 
         self.with_transaction_gate(|mutable| {
             let mut pull_handler =
-                PullHandler::new(&mut pulled_ppp, mutable, sent_cseq, pushing_ppp.has_more);
+                PullHandler::new(&pulled_ppp, mutable, sent_cseq, pushing_ppp.has_more);
             pull_handler.apply()
         })
     }
@@ -321,6 +321,55 @@ mod tests_wired {
         );
 
         assert!(wired.push_if_needed());
+    }
+
+    #[test]
+    fn can_collect_a_restored_tombstone_after_transaction_rollback() {
+        let interceptor = WiredInterceptor::new_arc();
+        let wired = WiredDatatype::new_arc_for_test(
+            new_attribute!(DataType::Map),
+            DatatypeState::Subscribed,
+            interceptor.clone(),
+        );
+        interceptor.set_after_pull(|pull| {
+            let mut remove = Operation::new_map_remove("k".into());
+            remove.set_lamport(5);
+            let mut tx = Transaction::new(&Cuid::new(), 1);
+            tx.sseq = 1;
+            tx.push_operation(remove);
+            pull.transactions.push(Arc::new(tx));
+            pull.checkpoint.sseq = 1;
+            Ok(())
+        });
+        wired.push_pull().unwrap();
+
+        let gate = wired.core.tx_mutex.lock();
+        wired
+            .core
+            .mutable
+            .write()
+            .execute_local_operation(Operation::new_map_put("k".into(), b"1".as_slice().into()))
+            .unwrap();
+        let (ready, received) = mpsc::channel();
+        interceptor.set_after_pull(move |pull| {
+            pull.sseq_gc_safe = 1;
+            pull.checkpoint.sseq = 1;
+            ready.send(()).unwrap();
+            Ok(())
+        });
+        let worker_wired = wired.clone();
+        let worker = thread::spawn(move || worker_wired.push_pull());
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
+        {
+            let mut mutable = wired.core.mutable.write();
+            mutable.do_rollback();
+            assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("k"), Some(1));
+        }
+        drop(gate);
+        worker.join().unwrap().unwrap();
+        let mutable = wired.core.mutable.read();
+        assert_eq!(mutable.crdt.logical_state_bytes(), 0);
+        assert_eq!(mutable.op_id.lamport, 5);
     }
 
     #[test]

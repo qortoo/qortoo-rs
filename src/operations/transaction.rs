@@ -1,7 +1,8 @@
 use std::fmt::{Debug, Display, Formatter};
 
 use crate::{
-    operations::{MemoryMeasurable, Operation},
+    DataType,
+    operations::{Operation, body::OperationBody},
     types,
     types::{operation_id::OperationId, uid::Cuid},
 };
@@ -25,6 +26,15 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    pub(crate) fn size(&self) -> u64 {
+        let op_size: u64 = self.operations.iter().map(|op| op.size()).sum();
+        let tag_size: u64 = match &self.tag {
+            Some(s) => s.len() as u64,
+            None => 0,
+        };
+        TRANSACTION_CONSTANT_SIZE + tag_size + op_size
+    }
+
     pub fn new(cuid: &Cuid, cseq: u64) -> Self {
         Self {
             cuid: cuid.clone(),
@@ -60,6 +70,21 @@ impl Transaction {
 
     pub fn push_operation(&mut self, op: Operation) {
         self.operations.push(op);
+    }
+
+    pub(crate) fn has_operations_for(&self, datatype: DataType) -> bool {
+        !self.operations.is_empty()
+            && self.iter().all(|op| {
+                matches!(
+                    (datatype, &op.body),
+                    (DataType::Counter, OperationBody::CounterIncrease(_))
+                        | (DataType::Variable, OperationBody::VariableSet(_))
+                        | (
+                            DataType::Map,
+                            OperationBody::MapPut(_) | OperationBody::MapRemove(_)
+                        )
+                )
+            })
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, Operation> {
@@ -111,23 +136,12 @@ impl Display for Transaction {
     }
 }
 
-impl MemoryMeasurable for Transaction {
-    fn size(&self) -> u64 {
-        let op_size: u64 = self.operations.iter().map(|op| op.size()).sum();
-        let tag_size: u64 = match &self.tag {
-            Some(s) => s.len() as u64,
-            None => 0,
-        };
-        TRANSACTION_CONSTANT_SIZE + tag_size + op_size
-    }
-}
-
 #[cfg(test)]
 mod tests_transaction {
     use tracing::info;
 
     use super::{OperationId, TRANSACTION_CONSTANT_SIZE, Transaction};
-    use crate::operations::{MemoryMeasurable, Operation};
+    use crate::operations::Operation;
 
     #[test]
     fn can_debug_and_display_transaction() {

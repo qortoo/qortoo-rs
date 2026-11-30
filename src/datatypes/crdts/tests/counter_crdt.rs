@@ -1,6 +1,7 @@
 use tracing::{info, instrument};
 
 use crate::{
+    SnapshotLimits,
     datatypes::{
         common::ReturnType,
         crdts::{RollbackAction, counter_crdt::CounterCrdt, snapshot::SnapshotCodec},
@@ -32,18 +33,20 @@ fn can_serialize_and_deserialize_counter_crdt() {
     let mut counter = CounterCrdt::default();
     counter.increase_by(123);
 
-    let serialized = counter.encode_snapshot(snapshot_write_options()).unwrap();
+    let serialized = counter
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
     info!("serialized counter: {serialized:?}");
     assert_eq!(&serialized[..4], b"QTSN");
 
-    let deserialized = CounterCrdt::decode_snapshot(&serialized, Default::default()).unwrap();
+    let deserialized = CounterCrdt::decode_snapshot(&serialized, Default::default(), None).unwrap();
     assert_eq!(deserialized.value(), counter.value());
 }
 
 #[test]
 #[instrument]
 fn can_reject_an_invalid_counter_snapshot_length() {
-    let error = CounterCrdt::decode_snapshot(&[], Default::default()).unwrap_err();
+    let error = CounterCrdt::decode_snapshot(&[], Default::default(), None).unwrap_err();
 
     assert_eq!(error.to_string(), "invalid state or snapshot data");
 }
@@ -58,7 +61,7 @@ fn can_return_and_apply_a_counter_rollback_action() {
         };
         let mut operation = Operation::new_counter_increase(delta);
         operation.set_lamport(1);
-        let context = OperationContext::try_new(&operation, &Cuid::default()).unwrap();
+        let context = OperationContext::try_new(&operation, &Cuid::default(), None).unwrap();
         let outcome = counter.execute_local_operation(&context).unwrap();
         let (return_value, action) = outcome.into_parts();
         let RollbackAction::Counter(action) = action else {

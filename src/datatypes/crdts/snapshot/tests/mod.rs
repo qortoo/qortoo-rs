@@ -8,7 +8,7 @@ use super::{
     wire::{Codec, HEADER_BYTES, decode_frame, encode_frame, encode_payload, write_size},
 };
 use crate::{
-    SnapshotCompression, SnapshotDecodeLimits as Limits, SnapshotErrorReason, SnapshotWriteOptions,
+    SnapshotCompression, SnapshotErrorReason, SnapshotLimits as Limits, SnapshotWriteOptions,
     datatypes::crdts::{
         counter_crdt::CounterCrdt, map_crdt::MapCrdt, timed_node::TimedNode,
         variable_crdt::VariableCrdt,
@@ -23,9 +23,8 @@ fn none_options(codec: Codec) -> SnapshotWriteOptions {
     }
 }
 const LIMITS: Limits = Limits {
-    max_input_bytes: 4 * 1024 * 1024,
+    max_frame_bytes: 4 * 1024 * 1024,
     max_raw_bytes: 4 * 1024 * 1024,
-    max_map_entries: 4096,
 };
 fn codecs() -> Vec<Codec> {
     [1, 2].into_iter().filter_map(Codec::from_id).collect()
@@ -48,7 +47,7 @@ fn fixture(count: usize) -> MapCrdt {
                     } else {
                         Some(Arc::from(&b"null"[..]))
                     },
-                    approved_sseq_upper: None,
+                    tombstone_sseq: None,
                 }),
             )
             .unwrap();
@@ -72,12 +71,12 @@ fn can_reject_unavailable_capabilities_and_invalid_envelopes() {
         bytes[6] = id;
         if Codec::from_id(id).is_none() {
             assert!(matches!(
-                MapCrdt::decode_snapshot(&bytes, LIMITS),
+                MapCrdt::decode_snapshot(&bytes, LIMITS, None),
                 Err(SnapshotErrorReason::Unsupported)
             ));
             continue;
         }
-        assert!(MapCrdt::decode_snapshot(&bytes, LIMITS).is_ok());
+        assert!(MapCrdt::decode_snapshot(&bytes, LIMITS, None).is_ok());
         for (offset, value) in [
             (0, b'X'),
             (4, 2),
@@ -90,15 +89,16 @@ fn can_reject_unavailable_capabilities_and_invalid_envelopes() {
         ] {
             let mut bad = bytes;
             bad[offset] = value;
-            assert!(MapCrdt::decode_snapshot(&bad, LIMITS).is_err());
+            assert!(MapCrdt::decode_snapshot(&bad, LIMITS, None).is_err());
         }
         assert!(matches!(
             MapCrdt::decode_snapshot(
                 &bytes,
                 Limits {
-                    max_input_bytes: 0,
+                    max_frame_bytes: 0,
                     ..LIMITS
-                }
+                },
+                None,
             ),
             Err(SnapshotErrorReason::LimitExceeded)
         ));
@@ -109,56 +109,51 @@ fn can_preserve_crdt_states_and_reject_incomplete_or_excess_input() {
     for codec in codecs() {
         for count in [0, 1, 31, 32, 33, 64, 65] {
             let state = fixture(count);
-            let bytes = MapCrdt::encode_snapshot(&state, none_options(codec)).unwrap();
-            assert!(MapCrdt::decode_snapshot(&bytes, LIMITS).unwrap() == state);
+            let bytes =
+                MapCrdt::encode_snapshot(&state, none_options(codec), Limits::UNLIMITED).unwrap();
+            assert!(MapCrdt::decode_snapshot(&bytes, LIMITS, None).unwrap() == state);
             for end in 0..bytes.len() {
-                assert!(MapCrdt::decode_snapshot(&bytes[..end], LIMITS).is_err());
+                assert!(MapCrdt::decode_snapshot(&bytes[..end], LIMITS, None).is_err());
             }
             let exact = Limits {
-                max_input_bytes: bytes.len(),
+                max_frame_bytes: bytes.len(),
                 max_raw_bytes: bytes.len() - HEADER_BYTES,
-                max_map_entries: count,
             };
-            assert!(MapCrdt::decode_snapshot(&bytes, exact).is_ok());
+            assert!(MapCrdt::decode_snapshot(&bytes, exact, None).is_ok());
             assert!(matches!(
                 MapCrdt::decode_snapshot(
                     &bytes,
                     Limits {
                         max_raw_bytes: exact.max_raw_bytes - 1,
                         ..exact
-                    }
+                    },
+                    None,
                 ),
                 Err(SnapshotErrorReason::LimitExceeded)
             ));
-            if count > 0 {
-                assert!(matches!(
-                    MapCrdt::decode_snapshot(
-                        &bytes,
-                        Limits {
-                            max_map_entries: count - 1,
-                            ..exact
-                        }
-                    ),
-                    Err(SnapshotErrorReason::LimitExceeded)
-                ));
-            }
             let mut extra = bytes.to_vec();
             extra.push(0);
-            assert!(MapCrdt::decode_snapshot(&extra, LIMITS).is_err());
+            assert!(MapCrdt::decode_snapshot(&extra, LIMITS, None).is_err());
         }
         for value in [i64::MIN, 0, i64::MAX] {
-            let bytes =
-                CounterCrdt::encode_snapshot(&CounterCrdt { value }, none_options(codec)).unwrap();
+            let bytes = CounterCrdt::encode_snapshot(
+                &CounterCrdt { value },
+                none_options(codec),
+                Limits::UNLIMITED,
+            )
+            .unwrap();
             assert_eq!(
-                CounterCrdt::decode_snapshot(&bytes, LIMITS).unwrap().value,
+                CounterCrdt::decode_snapshot(&bytes, LIMITS, None)
+                    .unwrap()
+                    .value,
                 value
             );
             for end in 0..bytes.len() {
-                assert!(CounterCrdt::decode_snapshot(&bytes[..end], LIMITS).is_err());
+                assert!(CounterCrdt::decode_snapshot(&bytes[..end], LIMITS, None).is_err());
             }
             let mut extra = bytes.to_vec();
             extra.push(0);
-            assert!(CounterCrdt::decode_snapshot(&extra, LIMITS).is_err());
+            assert!(CounterCrdt::decode_snapshot(&extra, LIMITS, None).is_err());
         }
         let timestamp = Timestamp::new(u64::MAX, &Cuid::new_nil());
         for value in [
@@ -167,20 +162,24 @@ fn can_preserve_crdt_states_and_reject_incomplete_or_excess_input() {
             b"\"UTF8: \xe2\x98\x83\"",
         ] {
             let state = VariableCrdt::new(value, &timestamp);
-            let bytes = VariableCrdt::encode_snapshot(&state, none_options(codec)).unwrap();
-            assert!(VariableCrdt::decode_snapshot(&bytes, LIMITS).unwrap() == state);
+            let bytes =
+                VariableCrdt::encode_snapshot(&state, none_options(codec), Limits::UNLIMITED)
+                    .unwrap();
+            assert!(VariableCrdt::decode_snapshot(&bytes, LIMITS, None).unwrap() == state);
             for end in 0..bytes.len() {
-                assert!(VariableCrdt::decode_snapshot(&bytes[..end], LIMITS).is_err());
+                assert!(VariableCrdt::decode_snapshot(&bytes[..end], LIMITS, None).is_err());
             }
             let mut extra = bytes.to_vec();
             extra.push(0);
-            assert!(VariableCrdt::decode_snapshot(&extra, LIMITS).is_err());
+            assert!(VariableCrdt::decode_snapshot(&extra, LIMITS, None).is_err());
         }
         let initial = VariableCrdt::default();
         assert!(
             VariableCrdt::decode_snapshot(
-                &VariableCrdt::encode_snapshot(&initial, none_options(codec)).unwrap(),
-                LIMITS
+                &VariableCrdt::encode_snapshot(&initial, none_options(codec), Limits::UNLIMITED)
+                    .unwrap(),
+                LIMITS,
+                None,
             )
             .unwrap()
                 == initial
@@ -189,7 +188,7 @@ fn can_preserve_crdt_states_and_reject_incomplete_or_excess_input() {
 }
 #[test]
 fn can_match_frozen_map_wire_fixtures() {
-    // Frozen with the separate framing prototype; only the empty header has an independent literal oracle.
+    // The empty header also has an independent literal oracle.
     let fixtures: &[(u8, usize, &[u8])] = &[
         (1, 0, include_bytes!("fixtures/map-0-codec1-comp0.bin")),
         (1, 1, include_bytes!("fixtures/map-1-codec1-comp0.bin")),
@@ -201,11 +200,28 @@ fn can_match_frozen_map_wire_fixtures() {
     for &(id, count, bytes) in fixtures {
         if let Some(codec) = Codec::from_id(id) {
             let state = fixture(count);
+            let mut accepted = state.fork_for_batch();
+            for (index, (key, node)) in state.entries.iter().enumerate() {
+                if node.v.is_none() {
+                    accepted.entries.get_mut(key).unwrap().tombstone_sseq = Some(index as u64 + 1);
+                }
+            }
+            let encoded = accepted
+                .encode_snapshot(none_options(codec), Limits::UNLIMITED)
+                .unwrap();
+            assert_eq!(encoded.as_ref(), bytes);
             assert_eq!(
-                &*MapCrdt::encode_snapshot(&state, none_options(codec)).unwrap(),
-                bytes
+                MapCrdt::decode_snapshot(bytes, LIMITS, None).unwrap(),
+                accepted
             );
-            assert!(MapCrdt::decode_snapshot(bytes, LIMITS).unwrap() == state);
+            let head = crate::datatypes::crdts::SnapshotHead {
+                sseq: count as u64,
+                lamport: u64::from(count > 0),
+            };
+            assert_eq!(
+                MapCrdt::decode_snapshot(bytes, LIMITS, Some(head)).unwrap(),
+                accepted
+            );
         }
     }
 }
@@ -239,11 +255,21 @@ fn can_reject_codec_valid_domain_errors() {
             lamport: 1,
             cuid_index: 0,
             value: Some("null"),
+            tombstone_sseq: None,
         };
         let nil = *b"0000000000000000";
         let valid = map_bytes(codec, 1, &[nil], &[block.clone()]);
-        assert!(MapCrdt::decode_snapshot(&valid, LIMITS).is_ok());
+        assert!(MapCrdt::decode_snapshot(&valid, LIMITS, None).is_ok());
         for bad_row in [
+            SnapshotMapRow {
+                tombstone_sseq: Some(1),
+                ..block[0].clone()
+            },
+            SnapshotMapRow {
+                tombstone_sseq: Some(0),
+                value: None,
+                ..block[0].clone()
+            },
             SnapshotMapRow {
                 lamport: 0,
                 ..block[0].clone()
@@ -260,11 +286,15 @@ fn can_reject_codec_valid_domain_errors() {
             let mut bad = block.clone();
             bad[0] = bad_row;
             assert!(matches!(
-                MapCrdt::decode_snapshot(&map_bytes(codec, 1, &[nil], &[bad]), LIMITS),
+                MapCrdt::decode_snapshot(&map_bytes(codec, 1, &[nil], &[bad]), LIMITS, None),
                 Err(SnapshotErrorReason::Invalid)
             ));
         }
         for row in [
+            SnapshotMapRow {
+                tombstone_sseq: Some(1),
+                ..padding()
+            },
             SnapshotMapRow {
                 key: "bad",
                 ..padding()
@@ -285,14 +315,16 @@ fn can_reject_codec_valid_domain_errors() {
             let mut bad = block.clone();
             bad[1] = row;
             assert!(
-                MapCrdt::decode_snapshot(&map_bytes(codec, 1, &[nil], &[bad]), LIMITS).is_err()
+                MapCrdt::decode_snapshot(&map_bytes(codec, 1, &[nil], &[bad]), LIMITS, None)
+                    .is_err()
             );
         }
         for cuid_table in [vec![], vec![*b"!000000000000000"]] {
             assert!(
                 MapCrdt::decode_snapshot(
                     &map_bytes(codec, 1, &cuid_table, &[block.clone()]),
-                    LIMITS
+                    LIMITS,
+                    None,
                 )
                 .is_err()
             );
@@ -307,23 +339,26 @@ fn can_reject_codec_valid_domain_errors() {
             MapCrdt::decode_snapshot(
                 &map_bytes(codec, 2, &[nil, *b"0000000000000001"], &[two_rows.clone()]),
                 LIMITS,
+                None,
             )
             .is_ok()
         );
         assert!(matches!(
-            MapCrdt::decode_snapshot(&map_bytes(codec, 2, &[nil, nil], &[two_rows]), LIMITS),
+            MapCrdt::decode_snapshot(&map_bytes(codec, 2, &[nil, nil], &[two_rows]), LIMITS, None),
             Err(SnapshotErrorReason::Invalid)
         ));
         let mut duplicate = block.clone();
         duplicate[1] = duplicate[0].clone();
         assert!(
-            MapCrdt::decode_snapshot(&map_bytes(codec, 2, &[nil], &[duplicate]), LIMITS).is_err()
+            MapCrdt::decode_snapshot(&map_bytes(codec, 2, &[nil], &[duplicate]), LIMITS, None)
+                .is_err()
         );
         let mut full: SnapshotMapBlock = std::array::from_fn(|_| SnapshotMapRow {
             key: "z",
             lamport: 1,
             cuid_index: 0,
             value: None,
+            tombstone_sseq: None,
         });
         // Independently increasing keys within the first block, duplicate across blocks.
         let keys: Vec<_> = (0..32).map(|i| format!("k{i:04}")).collect();
@@ -333,7 +368,8 @@ fn can_reject_codec_valid_domain_errors() {
         let mut last = block.clone();
         last[0].key = &keys[31];
         assert!(
-            MapCrdt::decode_snapshot(&map_bytes(codec, 33, &[nil], &[full, last]), LIMITS).is_err()
+            MapCrdt::decode_snapshot(&map_bytes(codec, 33, &[nil], &[full, last]), LIMITS, None)
+                .is_err()
         );
         for (lamport, cuid, value) in [
             (0, nil, " null "),
@@ -344,7 +380,7 @@ fn can_reject_codec_valid_domain_errors() {
             if let Ok(cuid) = Cuid::from_bytes(&cuid) {
                 let state = VariableCrdt::new(value.as_bytes(), &Timestamp::new(lamport, &cuid));
                 assert!(matches!(
-                    state.encode_snapshot(none_options(codec)),
+                    state.encode_snapshot(none_options(codec), Limits::UNLIMITED),
                     Err(SnapshotErrorReason::Invalid)
                 ));
             }
@@ -362,7 +398,7 @@ fn can_reject_codec_valid_domain_errors() {
             )
             .unwrap();
             assert!(matches!(
-                VariableCrdt::decode_snapshot(&bytes, LIMITS),
+                VariableCrdt::decode_snapshot(&bytes, LIMITS, None),
                 Err(SnapshotErrorReason::Invalid)
             ));
         }
@@ -372,10 +408,8 @@ fn can_reject_codec_valid_domain_errors() {
         assert!(matches!(
             MapCrdt::decode_snapshot(
                 &encode_frame(3, none_options(codec), &raw, LIMITS, WINDOW_LOG).unwrap(),
-                Limits {
-                    max_map_entries: usize::MAX,
-                    ..LIMITS
-                }
+                LIMITS,
+                None,
             ),
             Err(SnapshotErrorReason::Invalid)
         ));
@@ -384,7 +418,7 @@ fn can_reject_codec_valid_domain_errors() {
         let stored = extra.len() - HEADER_BYTES;
         extra[8..16].copy_from_slice(&(stored as u64).to_le_bytes());
         extra[16..24].copy_from_slice(&(stored as u64).to_le_bytes());
-        assert!(MapCrdt::decode_snapshot(&extra, LIMITS).is_err());
+        assert!(MapCrdt::decode_snapshot(&extra, LIMITS, None).is_err());
     }
 }
 
@@ -398,14 +432,15 @@ fn can_preserve_map_json_and_reject_invalid_utf8_and_codec_trailing_bytes() {
             lamport: u64::MAX,
             cuid_index: 0,
             value: Some(value),
+            tombstone_sseq: None,
         };
         let bytes = map_bytes(codec, 1, &[*b"0000000000000000"], &[block.clone()]);
-        let state = MapCrdt::decode_snapshot(&bytes, LIMITS).unwrap();
+        let state = MapCrdt::decode_snapshot(&bytes, LIMITS, None).unwrap();
         let entry = state.entries.get("").unwrap();
         assert_eq!(entry.v.as_deref(), Some(value.as_bytes()));
         assert_eq!(entry.ts.lamport(), u64::MAX);
         assert_eq!(
-            MapCrdt::encode_snapshot(&state, none_options(codec))
+            MapCrdt::encode_snapshot(&state, none_options(codec), Limits::UNLIMITED)
                 .unwrap()
                 .as_ref(),
             bytes
@@ -424,7 +459,8 @@ fn can_preserve_map_json_and_reject_invalid_utf8_and_codec_trailing_bytes() {
         assert!(matches!(
             VariableCrdt::decode_snapshot(
                 &encode_frame(2, none_options(codec), &encoded, LIMITS, WINDOW_LOG).unwrap(),
-                LIMITS
+                LIMITS,
+                None,
             ),
             Err(SnapshotErrorReason::Invalid)
         ));
@@ -433,7 +469,8 @@ fn can_preserve_map_json_and_reject_invalid_utf8_and_codec_trailing_bytes() {
         assert!(
             VariableCrdt::decode_snapshot(
                 &encode_frame(2, none_options(codec), &encoded, LIMITS, WINDOW_LOG).unwrap(),
-                LIMITS
+                LIMITS,
+                None,
             )
             .is_err()
         );
@@ -442,7 +479,8 @@ fn can_preserve_map_json_and_reject_invalid_utf8_and_codec_trailing_bytes() {
         assert!(
             CounterCrdt::decode_snapshot(
                 &encode_frame(1, none_options(codec), &encoded, LIMITS, WINDOW_LOG).unwrap(),
-                LIMITS
+                LIMITS,
+                None,
             )
             .is_err()
         );
@@ -458,7 +496,8 @@ fn can_preserve_map_json_and_reject_invalid_utf8_and_codec_trailing_bytes() {
                 Limits {
                     max_raw_bytes: n,
                     ..LIMITS
-                }
+                },
+                None,
             )
             .is_err()
         );
@@ -478,9 +517,13 @@ fn can_apply_writer_choices_independently_of_reader_limits() {
     for codec in codecs() {
         for compression in [0, 1].into_iter().filter_map(SnapshotCompression::from_id) {
             let options = SnapshotWriteOptions { codec, compression };
-            let bytes = CounterCrdt::encode_snapshot(&CounterCrdt { value: 1 }, options).unwrap();
+            let bytes =
+                CounterCrdt::encode_snapshot(&CounterCrdt { value: 1 }, options, Limits::UNLIMITED)
+                    .unwrap();
             assert_eq!(
-                CounterCrdt::decode_snapshot(&bytes, LIMITS).unwrap().value,
+                CounterCrdt::decode_snapshot(&bytes, LIMITS, None)
+                    .unwrap()
+                    .value,
                 1
             );
             let (_, raw) = decode_frame(&bytes, 1, LIMITS, WINDOW_LOG).unwrap();
@@ -489,18 +532,18 @@ fn can_apply_writer_choices_independently_of_reader_limits() {
                 compression == SnapshotCompression::None
             );
             let exact = Limits {
-                max_input_bytes: bytes.len(),
+                max_frame_bytes: bytes.len(),
                 max_raw_bytes: raw.len(),
-                max_map_entries: 0,
             };
-            assert!(CounterCrdt::decode_snapshot(&bytes, exact).is_ok());
+            assert!(CounterCrdt::decode_snapshot(&bytes, exact, None).is_ok());
             assert!(matches!(
                 CounterCrdt::decode_snapshot(
                     &bytes,
                     Limits {
-                        max_input_bytes: bytes.len() - 1,
+                        max_frame_bytes: bytes.len() - 1,
                         ..exact
-                    }
+                    },
+                    None,
                 ),
                 Err(SnapshotErrorReason::LimitExceeded)
             ));
@@ -510,19 +553,20 @@ fn can_apply_writer_choices_independently_of_reader_limits() {
                     Limits {
                         max_raw_bytes: raw.len() - 1,
                         ..exact
-                    }
+                    },
+                    None,
                 ),
                 Err(SnapshotErrorReason::LimitExceeded)
             ));
             for end in 0..bytes.len() {
-                assert!(CounterCrdt::decode_snapshot(&bytes[..end], LIMITS).is_err());
+                assert!(CounterCrdt::decode_snapshot(&bytes[..end], LIMITS, None).is_err());
             }
             if compression.id() == 1 {
                 for declared in [raw.len() - 1, raw.len() + 1] {
                     let mut damaged = bytes.clone();
                     damaged[16..24].copy_from_slice(&(declared as u64).to_le_bytes());
                     assert!(matches!(
-                        CounterCrdt::decode_snapshot(&damaged, LIMITS),
+                        CounterCrdt::decode_snapshot(&damaged, LIMITS, None),
                         Err(SnapshotErrorReason::Invalid)
                     ));
                 }
@@ -531,35 +575,24 @@ fn can_apply_writer_choices_independently_of_reader_limits() {
                 let stored = damaged.len() - HEADER_BYTES;
                 damaged[8..16].copy_from_slice(&(stored as u64).to_le_bytes());
                 assert!(matches!(
-                    CounterCrdt::decode_snapshot(&damaged, LIMITS),
+                    CounterCrdt::decode_snapshot(&damaged, LIMITS, None),
                     Err(SnapshotErrorReason::Invalid)
                 ));
                 let mut damaged = bytes.clone();
                 *damaged.last_mut().unwrap() ^= 1;
                 assert!(matches!(
-                    CounterCrdt::decode_snapshot(&damaged, LIMITS),
+                    CounterCrdt::decode_snapshot(&damaged, LIMITS, None),
                     Err(SnapshotErrorReason::Invalid)
                 ));
             }
             let variable = VariableCrdt::default();
-            let bytes = VariableCrdt::encode_snapshot(&variable, options).unwrap();
-            assert!(VariableCrdt::decode_snapshot(&bytes, LIMITS).unwrap() == variable);
+            let bytes =
+                VariableCrdt::encode_snapshot(&variable, options, Limits::UNLIMITED).unwrap();
+            assert!(VariableCrdt::decode_snapshot(&bytes, LIMITS, None).unwrap() == variable);
             for count in [0, 1, 31, 32, 33, 64, 65] {
                 let state = fixture(count);
-                let bytes = MapCrdt::encode_snapshot(&state, options).unwrap();
-                assert!(MapCrdt::decode_snapshot(&bytes, LIMITS).unwrap() == state);
-                if count > 0 {
-                    assert!(matches!(
-                        MapCrdt::decode_snapshot(
-                            &bytes,
-                            Limits {
-                                max_map_entries: count - 1,
-                                ..LIMITS
-                            }
-                        ),
-                        Err(SnapshotErrorReason::LimitExceeded)
-                    ));
-                }
+                let bytes = MapCrdt::encode_snapshot(&state, options, Limits::UNLIMITED).unwrap();
+                assert!(MapCrdt::decode_snapshot(&bytes, LIMITS, None).unwrap() == state);
             }
         }
     }
@@ -569,11 +602,15 @@ fn can_apply_writer_choices_independently_of_reader_limits() {
 #[test]
 fn can_reject_disabled_compression_before_decoding_payload() {
     for codec in codecs() {
-        let mut bytes =
-            CounterCrdt::encode_snapshot(&CounterCrdt { value: 1 }, none_options(codec)).unwrap();
+        let mut bytes = CounterCrdt::encode_snapshot(
+            &CounterCrdt { value: 1 },
+            none_options(codec),
+            Limits::UNLIMITED,
+        )
+        .unwrap();
         bytes[7] = 1;
         assert!(matches!(
-            CounterCrdt::decode_snapshot(&bytes, LIMITS),
+            CounterCrdt::decode_snapshot(&bytes, LIMITS, None),
             Err(SnapshotErrorReason::Unsupported)
         ));
     }
@@ -592,38 +629,33 @@ fn can_keep_fixed_default_writer_policy() {
 }
 
 #[test]
-fn can_encode_with_exact_snapshot_limits_including_tombstones() {
+fn can_encode_a_map_with_tombstones_at_exact_snapshot_byte_limits() {
     use crate::{DatatypeError, datatypes::Crdt};
     let map = fixture(32);
     for codec in codecs() {
-        let raw_len = map.encode_raw(codec, 32).unwrap().len();
+        let raw_len = map.encode_raw(codec).unwrap().len();
         for compression in [0, 1].into_iter().filter_map(SnapshotCompression::from_id) {
             let options = SnapshotWriteOptions { codec, compression };
             let state = Crdt::Map(map.fork_for_batch());
-            let frame = state.serialize(options).unwrap();
+            let frame = state.serialize(options, Limits::UNLIMITED).unwrap();
             let limits = Limits {
-                max_input_bytes: frame.len(),
+                max_frame_bytes: frame.len(),
                 max_raw_bytes: raw_len,
-                max_map_entries: 32,
             };
-            assert_eq!(state.serialize_with_limits(options, limits).unwrap(), frame);
-            MapCrdt::decode_snapshot(&frame, limits).unwrap();
+            assert_eq!(state.serialize(options, limits).unwrap(), frame);
+            MapCrdt::decode_snapshot(&frame, limits, None).unwrap();
             for smaller in [
                 Limits {
-                    max_input_bytes: frame.len() - 1,
+                    max_frame_bytes: frame.len() - 1,
                     ..limits
                 },
                 Limits {
                     max_raw_bytes: raw_len - 1,
                     ..limits
                 },
-                Limits {
-                    max_map_entries: 31,
-                    ..limits
-                },
             ] {
                 assert!(matches!(
-                    state.serialize_with_limits(options, smaller),
+                    state.serialize(options, smaller),
                     Err(DatatypeError::SnapshotEncode(
                         SnapshotErrorReason::LimitExceeded
                     ))

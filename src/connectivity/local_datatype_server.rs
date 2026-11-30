@@ -8,11 +8,11 @@ use crossbeam_channel::Sender;
 use tracing::{instrument, trace};
 
 use crate::{
-    DataType, DatatypeError, DatatypeState, SnapshotDecodeLimits, SnapshotErrorReason,
+    DataType, DatatypeError, DatatypeState, SnapshotErrorReason, SnapshotLimits,
     connectivity::local_collection_config::LocalCollectionConfig,
-    datatypes::{Crdt, common::Attribute, event_loop::Event, wired::WiredDatatype},
+    datatypes::{Crdt, GarbageCollect, common::Attribute, event_loop::Event, wired::WiredDatatype},
     errors::{connectivity::ConnectivityError, messages::sync as msg, push_pull::PushPullError},
-    operations::{MemoryMeasurable, Operation, transaction::Transaction},
+    operations::{Operation, transaction::Transaction},
     types::{
         checkpoint::CheckPoint,
         common::ArcStr,
@@ -139,13 +139,15 @@ impl SyncedState {
                 ));
             }
             self.config.validate_transaction_writes(tx)?;
-            let before = self.config.state_size_before(&crdt);
-            crdt.execute_remote_transaction(tx, &mut lamport)
-                .map_err(|e| PushPullError::ProtocolViolation(e.to_string()))?;
-            self.config.validate_state_change(before, &crdt)?;
-            sseq += 1;
+            sseq = sseq.checked_add(1).ok_or_else(|| {
+                PushPullError::ServerInternalError(msg::SERVER_SEQUENCE_EXHAUSTED.into())
+            })?;
             let mut owned_tx: Transaction = (**tx).clone();
             owned_tx.sseq = sseq;
+            let before = self.config.state_size_before(&crdt);
+            crdt.execute_remote_transaction(&owned_tx, &mut lamport)
+                .map_err(|e| PushPullError::ProtocolViolation(e.to_string()))?;
+            self.config.validate_state_change(before, &crdt)?;
             transactions.push(Arc::new(owned_tx));
             cseq = tx.cseq;
         }
@@ -177,14 +179,28 @@ impl SyncedState {
         }
     }
 
+    fn advance_gc_boundary(&mut self) {
+        // With no protected subscribers, keep the last issued GC boundary.
+        if let Some(boundary) = self
+            .checkpoints
+            .values()
+            .map(|cp| cp.sseq_gc_for_client)
+            .min()
+            && boundary > self.sseq_gc_safe
+        {
+            self.crdt.collect_tombstones(boundary);
+            self.sseq_gc_safe = boundary;
+        }
+    }
+
     fn get_subscribe_snapshot(&self) -> Result<Transaction, PushPullError> {
-        let mut limits = SnapshotDecodeLimits::default();
-        limits.max_input_bytes = limits
-            .max_input_bytes
+        let mut limits = SnapshotLimits::default();
+        limits.max_frame_bytes = limits
+            .max_frame_bytes
             .min(self.config.info.max_snapshot_bytes);
         let bytes = self
             .crdt
-            .serialize_with_limits(self.config.options.snapshot_write_options, limits)
+            .serialize(self.config.options.snapshot_write_options, limits)
             .map_err(|error| match error {
                 DatatypeError::SnapshotEncode(SnapshotErrorReason::LimitExceeded) => {
                     PushPullError::SnapshotUnavailable(msg::SNAPSHOT_SIZE_LIMIT.into())
@@ -411,7 +427,7 @@ impl LocalDatatypeServer {
         // Only a new subscription or transaction-free creation needs insertion; neither has accepted client transactions.
         let checkpoint = self.synced.get_or_insert_checkpoint(pushed, initial);
         // A bootstrap push has not applied the snapshot that this pull will provide.
-        if pulled.snapshot_transaction.is_none() {
+        if !pulled.has_snapshot() {
             checkpoint.sseq_at_client = checkpoint.sseq_at_client.max(pushed.checkpoint.sseq);
             checkpoint.sseq_gc_for_client = checkpoint.sseq_gc_for_client.max(pushed.sseq_gc_safe);
         }
@@ -513,16 +529,7 @@ impl LocalDatatypeServer {
         } else {
             // Retain response Arcs before removing history needed by a delayed request.
             self.synced.prune_history();
-            // With no protected subscribers, keep the last issued GC boundary.
-            if let Some(boundary) = self
-                .synced
-                .checkpoints
-                .values()
-                .map(|cp| cp.sseq_gc_for_client)
-                .min()
-            {
-                self.synced.sseq_gc_safe = boundary;
-            }
+            self.synced.advance_gc_boundary();
         }
         pulled.sseq_gc_safe = self.synced.sseq_gc_safe;
         pulled

@@ -16,14 +16,20 @@ const LOGICAL_OVERHEAD_BYTES: u64 = 42;
 pub(super) struct TimedNode {
     pub(super) ts: Timestamp,
     pub(super) v: Option<Arc<[u8]>>,
-    // shortcut: approvals remain unset until GC response validation is implemented.
-    pub(super) approved_sseq_upper: Option<u64>,
+    // Set only from verified server acceptance of this exact deletion.
+    pub(super) tombstone_sseq: Option<u64>,
 }
 
 impl TimedNode {
     pub(super) fn logical_bytes(&self) -> Option<u64> {
         let value_bytes = self.v.as_ref().map_or(0, |value| value.len() as u64);
         LOGICAL_OVERHEAD_BYTES.checked_add(value_bytes)
+    }
+
+    pub(super) fn acknowledge_remove(&mut self, timestamp: &Timestamp, sseq: u64) {
+        if self.v.is_none() && self.ts == *timestamp && self.tombstone_sseq.is_none() {
+            self.tombstone_sseq = Some(sseq);
+        }
     }
 
     pub(super) fn validate_local_timestamp(
@@ -45,7 +51,7 @@ impl Debug for TimedNode {
         f.debug_struct("TimedNode")
             .field("ts", &self.ts)
             .field("v_size", &self.v.as_ref().map(|value| value.len()))
-            .field("approved_sseq_upper", &self.approved_sseq_upper)
+            .field("tombstone_sseq", &self.tombstone_sseq)
             .finish()
     }
 }

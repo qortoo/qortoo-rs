@@ -36,12 +36,11 @@ flowchart TD
 
 ## Snapshot Receiver Policy
 
-`ClientBuilder::with_snapshot_decode_limits(SnapshotDecodeLimits { ... })` sets the
+`ClientBuilder::with_snapshot_decode_limits(SnapshotLimits { ... })` sets the
 immutable receiver policy shared by all datatypes belonging to the client. Defaults allow
-129 MiB of complete input (including the header), 128 MiB of decompressed payload, and
-1,000,000 Map entries, including tombstones. Each limit is independent and inclusive.
-Zero rejects positive sizes in that dimension. These caps are not a peak heap budget:
-decoding, JSON validation, and CRDT construction can require additional memory.
+a 129 MiB frame (including the header) and a 128 MiB decompressed payload. Each limit is
+independent and inclusive. Zero rejects positive sizes in that dimension. Decoding, JSON
+validation, and CRDT construction can require additional heap memory.
 
 The reader accepts any snapshot codec and compression enabled by Cargo features, independently
 of the backend's writer policy. The common Zstd reference-window cap is 8 MiB. A snapshot

@@ -17,10 +17,15 @@ use crate::{
 pub(crate) struct OperationContext<'a> {
     operation: &'a Operation,
     timestamp: Timestamp,
+    pub(crate) sseq: Option<u64>,
 }
 
 impl<'a> OperationContext<'a> {
-    pub(crate) fn try_new(operation: &'a Operation, cuid: &Cuid) -> Result<Self, DatatypeError> {
+    pub(crate) fn try_new(
+        operation: &'a Operation,
+        cuid: &Cuid,
+        sseq: Option<u64>,
+    ) -> Result<Self, DatatypeError> {
         if operation.lamport == 0 {
             return Err(InternalReason::ExecuteOperation(
                 msg::POSITIVE_LAMPORT_REQUIRED.to_owned(),
@@ -30,6 +35,7 @@ impl<'a> OperationContext<'a> {
 
         Ok(Self {
             operation,
+            sseq,
             timestamp: Timestamp::new(operation.lamport, cuid),
         })
     }
@@ -104,7 +110,7 @@ mod tests_operation_context {
         operation.set_lamport(7);
         let cuid = new_cuid("0000000000000001");
 
-        let context = OperationContext::try_new(&operation, &cuid).unwrap();
+        let context = OperationContext::try_new(&operation, &cuid, None).unwrap();
 
         assert!(std::ptr::eq(context.body(), &operation.body));
         assert_eq!(context.timestamp().lamport(), 7);
@@ -115,7 +121,7 @@ mod tests_operation_context {
     fn can_reject_a_modification_operation_with_zero_lamport() {
         let operation = Operation::new_counter_increase(1);
 
-        let error = OperationContext::try_new(&operation, &Cuid::new_nil())
+        let error = OperationContext::try_new(&operation, &Cuid::new_nil(), None)
             .err()
             .expect("zero Lamport must be rejected");
 

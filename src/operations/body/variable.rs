@@ -2,8 +2,8 @@ use std::fmt::{Debug, Formatter};
 
 use derive_more::Display;
 
-use super::OperationBody;
-use crate::operations::{MemoryMeasurable, Operation};
+use super::{OperationBody, OperationBodyProperties};
+use crate::operations::Operation;
 
 #[derive(Clone, Display, PartialEq, Eq)]
 #[display("(size:{})", value.len())]
@@ -25,9 +25,13 @@ impl Debug for VariableSetBody {
     }
 }
 
-impl MemoryMeasurable for VariableSetBody {
+impl OperationBodyProperties for VariableSetBody {
     fn size(&self) -> u64 {
         self.value.len() as u64
+    }
+
+    fn tombstone_key(&self) -> Option<&str> {
+        None
     }
 }
 

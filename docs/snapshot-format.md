@@ -89,8 +89,7 @@ The codec must consume the complete raw payload.
 ## Map payload
 
 Kind `3` uses fixed metadata followed by independently codec-encoded blocks. Entry counts
-include both live entries and tombstones. Map currently has an internal CRDT implementation;
-its public handle and builder are pending.
+include both live entries and tombstones.
 
 ```text
 entry_count: u64 little-endian
@@ -125,6 +124,7 @@ Each row has this logical schema:
 | `lamport` | `u64` | Entry timestamp's Lamport clock |
 | `cuid_index` | `u32` | Index into the CUID table |
 | `value` | `Option<String>` | `Some(JSON text)` for live entries; `None` for tombstones |
+| `tombstone_sseq` | `Option<u64>` | Exact positive server sequence of the winning Remove, when known. Live entries and unapproved local deletions carry `None`. |
 
 For example, `Some("null")` is a live JSON null; `None` is a deletion tombstone. No separate
 live/deleted byte is defined by this format: the selected codec encodes the option.
@@ -136,7 +136,7 @@ valid JSON when live. The snapshot decoder imposes no additional key naming rule
 Unused rows in the final block must exactly equal this padding row:
 
 ```text
-key = "", lamport = 0, cuid_index = 0, value = None
+key = "", lamport = 0, cuid_index = 0, value = None, tombstone_sseq = None
 ```
 
 Padding is not an entry and its CUID index is not resolved. Thus one entry uses one block
@@ -145,15 +145,18 @@ rows in the second. The entry count determines the number of blocks and used row
 no separate block count or used-row count. Each codec must consume exactly its block's bytes,
 and no bytes may follow the last block.
 
-Decoding rebuilds the live and tombstone counts and sets each entry's local
-`approved_sseq_upper` to `None`. GC approval is not serialized, and snapshot installation
-alone does not authorize tombstone reclamation.
+Decoding rebuilds the live and tombstone counts and preserves any stored deletion sequences.
+Decoding bytes alone leaves those sequences unverified against a server checkpoint. In a
+subscription response, every tombstone must carry a deletion sequence in `1..=checkpoint.sseq`
+and every row's Lamport time must be at most the envelope clock. A zero server head requires
+zero entries and a zero clock. The receiver installs the state after the complete candidate
+passes validation.
 
 ## Receiver validation and state replacement
 
-`SnapshotDecodeLimits` bounds complete input bytes (including the header), raw payload bytes,
-and Map entries (including tombstones). Limits are inclusive and independent of writer policy;
-they are not a peak-memory bound. See
+`SnapshotLimits` bounds complete frame bytes (including the header) and raw payload bytes
+during encoding and decoding. Limits are inclusive. Encoding and decoding can require
+additional heap memory. See
 [Snapshot Receiver Policy](client-and-datatype-builder.md#snapshot-receiver-policy) for configuration.
 
 Readers reject truncated fields, inconsistent lengths, malformed codec data, invalid domain
@@ -168,7 +171,7 @@ differs from the target CRDT is invalid. Decoding builds and validates a candida
 | Header, fixed lengths, codec dispatch, complete consumption | `src/datatypes/crdts/snapshot/wire.rs` |
 | Zstd framing and bounded output | `src/datatypes/crdts/snapshot/compression.rs` |
 | Counter / Variable / Map schemas | `src/datatypes/crdts/snapshot/{counter,variable,map}.rs` |
-| Capability IDs and receiver limits | `src/types/snapshot.rs` |
+| Capability IDs and snapshot byte limits | `src/types/snapshot.rs` |
 | Candidate installation and operation-specific errors | `src/datatypes/crdts/crdt.rs` |
 | Golden Map bytes for 0, 1, and 33 entries, both codecs without compression | `src/datatypes/crdts/snapshot/tests/fixtures/` |
 | Golden comparison, malformed input, domain validation, and JSON preservation | `src/datatypes/crdts/snapshot/tests/mod.rs` |

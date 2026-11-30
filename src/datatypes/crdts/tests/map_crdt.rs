@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use crate::{
-    DatatypeError, SnapshotErrorReason,
+    DatatypeError, SnapshotErrorReason, SnapshotLimits,
     datatypes::{
         common::ReturnType,
         crdts::{
             Crdt, LocalOperationOutcome, RollbackAction, map_crdt::MapCrdt, snapshot::SnapshotCodec,
         },
     },
-    operations::Operation,
+    operations::{Operation, transaction::Transaction},
     types::{operation_context::OperationContext, uid::Cuid},
     utils::test_utils::snapshot_write_options,
 };
@@ -26,6 +26,7 @@ fn remote(map: &mut MapCrdt, op: &Operation, writer: &str) -> Result<(), Datatyp
     map.execute_remote_operation(&OperationContext::try_new(
         op,
         &Cuid::try_from(writer).unwrap(),
+        None,
     )?)
 }
 
@@ -36,7 +37,7 @@ fn local(
     lamport: u64,
 ) -> LocalOperationOutcome {
     let op = operation(key, value, lamport);
-    map.execute_local_operation(&OperationContext::try_new(&op, &Cuid::new_nil()).unwrap())
+    map.execute_local_operation(&OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap())
         .unwrap()
 }
 
@@ -107,14 +108,17 @@ fn can_put_remove_and_snapshot_an_empty_key_locally_and_remotely() {
         let lamport = index as u64 + 1;
         local(&mut local_map, "", value, lamport);
         let op = operation("", value, lamport);
-        let context = OperationContext::try_new(&op, &Cuid::new_nil()).unwrap();
+        let context = OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap();
         remote_map.execute_remote_operation(&context).unwrap();
         assert_eq!(local_map, remote_map);
         assert_eq!(local_map.shared_value("").as_deref(), value);
         assert_eq!(
             MapCrdt::decode_snapshot(
-                &local_map.encode_snapshot(snapshot_write_options()).unwrap(),
-                Default::default()
+                &local_map
+                    .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                    .unwrap(),
+                Default::default(),
+                None,
             )
             .unwrap(),
             local_map
@@ -130,10 +134,7 @@ fn can_restore_absent_live_and_approved_tombstone_entries_in_reverse_order() {
     let mut map = MapCrdt::default();
     local(&mut map, "한 글/키\0", Some(b"1"), 1);
     local(&mut map, "한 글/키\0", None, 2);
-    map.entries
-        .get_mut("한 글/키\0")
-        .unwrap()
-        .approved_sseq_upper = Some(9);
+    map.entries.get_mut("한 글/키\0").unwrap().tombstone_sseq = Some(9);
     let original = map.fork_for_batch();
     let mut actions = Vec::new();
     for (key, value, timestamp) in [
@@ -155,7 +156,7 @@ fn can_restore_absent_live_and_approved_tombstone_entries_in_reverse_order() {
     }
     assert_eq!(map, original);
     assert_eq!(
-        map.entries.get("한 글/키\0").unwrap().approved_sseq_upper,
+        map.entries.get("한 글/키\0").unwrap().tombstone_sseq,
         Some(9)
     );
 }
@@ -198,13 +199,48 @@ fn can_converge_under_every_delivery_order_and_duplicate_replay() {
         }
         assert_eq!(map, expected, "{order:?}");
         assert_eq!(
-            map.encode_snapshot(snapshot_write_options()).unwrap(),
-            expected.encode_snapshot(snapshot_write_options()).unwrap()
+            map.encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
+            expected
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap()
         );
         count += 1;
     });
     assert_eq!(count, 120);
     assert_eq!((expected.len(), expected.tombstone_count), (1, 1));
+}
+
+#[test]
+fn can_record_the_server_sequence_only_for_a_winning_remove() {
+    let writer = "0000000000000001";
+    let mut map = MapCrdt::default();
+    for (key, value, lamport, origin) in [
+        ("matching", None, 5, writer),
+        ("newer", None, 6, writer),
+        ("other writer", None, 5, "0000000000000002"),
+        ("reinserted", Some(b"1".as_slice()), 6, writer),
+    ] {
+        remote(&mut map, &operation(key, value, lamport), origin).unwrap();
+    }
+    let mut accepted = Transaction::new(&Cuid::try_from(writer).unwrap(), 1);
+    accepted.sseq = 8;
+    for key in ["matching", "newer", "other writer", "reinserted", "absent"] {
+        accepted.push_operation(operation(key, None, 5));
+    }
+    let mut crdt = Crdt::Map(map);
+    let mut lamport = 0;
+    crdt.execute_remote_transaction(&accepted, &mut lamport)
+        .unwrap();
+    accepted.sseq = 9;
+    crdt.execute_remote_transaction(&accepted, &mut lamport)
+        .unwrap();
+    let map = crdt.as_map().unwrap();
+    assert_eq!(map.tombstone_sseq("absent"), Some(8));
+    for key in ["matching", "newer", "other writer", "reinserted"] {
+        assert_eq!(map.tombstone_sseq(key), None, "{key}");
+    }
+    assert_eq!(map.entries.size(), 5);
 }
 
 #[test]
@@ -215,13 +251,13 @@ fn can_advance_tombstones_without_decrementing_live_count_again() {
         (map.len(), map.tombstone_count, map.tombstone_bytes),
         (0, 1, 43)
     );
-    map.entries.get_mut("k").unwrap().approved_sseq_upper = Some(10);
+    map.entries.get_mut("k").unwrap().tombstone_sseq = Some(10);
     remote(&mut map, &operation("k", None, 3), "0000000000000001").unwrap();
     assert_eq!(
         (map.len(), map.tombstone_count, map.tombstone_bytes),
         (0, 1, 43)
     );
-    assert_eq!(map.entries.get("k").unwrap().approved_sseq_upper, None);
+    assert_eq!(map.entries.get("k").unwrap().tombstone_sseq, None);
     remote(&mut map, &operation("k", Some(b"1"), 2), "0000000000000001").unwrap();
     assert_eq!(map.shared_value("k"), None);
     remote(&mut map, &operation("k", Some(b"2"), 4), "0000000000000001").unwrap();
@@ -296,7 +332,7 @@ fn can_reject_local_operations_without_advancing_the_winning_timestamp() {
     for lamport in [1, 5] {
         for value in [Some(b"1".as_slice()), None] {
             let op = operation("key", value, lamport);
-            let context = OperationContext::try_new(&op, &Cuid::new_nil()).unwrap();
+            let context = OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap();
             assert!(map.execute_local_operation(&context).is_err());
             assert_eq!(map, before);
         }
@@ -313,25 +349,18 @@ fn can_fork_shared_roots_and_isolate_payloads_metadata_and_rollback() {
     }
     local(&mut map, "deleted", Some(b"true"), 1025);
     local(&mut map, "deleted", None, 1026);
-    map.entries.get_mut("deleted").unwrap().approved_sseq_upper = Some(42);
+    map.entries.get_mut("deleted").unwrap().tombstone_sseq = Some(42);
     let mut forked = map.fork_for_batch();
     assert!(map.entries.ptr_eq(&forked.entries));
     assert!(Arc::ptr_eq(
         &map.shared_value("k0").unwrap(),
         &forked.shared_value("k0").unwrap()
     ));
-    forked
-        .entries
-        .get_mut("deleted")
-        .unwrap()
-        .approved_sseq_upper = Some(50);
+    forked.entries.get_mut("deleted").unwrap().tombstone_sseq = Some(50);
     let (_, rollback) = local(&mut forked, "k0", None, 1027).into_parts();
     assert_eq!(map.len(), 1024);
     assert_eq!(forked.len(), 1023);
-    assert_eq!(
-        map.entries.get("deleted").unwrap().approved_sseq_upper,
-        Some(42)
-    );
+    assert_eq!(map.entries.get("deleted").unwrap().tombstone_sseq, Some(42));
     assert!(map.shared_value("k0").is_some());
     let RollbackAction::Map(rollback) = rollback else {
         panic!("expected map rollback")
@@ -343,12 +372,15 @@ fn can_fork_shared_roots_and_isolate_payloads_metadata_and_rollback() {
 }
 
 #[test]
-fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
+fn can_encode_exact_delete_sequences_without_trusting_standalone_bytes() {
     let empty = MapCrdt::default();
     assert_eq!(
         MapCrdt::decode_snapshot(
-            &empty.encode_snapshot(snapshot_write_options()).unwrap(),
-            Default::default()
+            &empty
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
+            Default::default(),
+            None,
         )
         .unwrap(),
         empty
@@ -359,13 +391,15 @@ fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
     local(&mut map, "한 글/키\0", Some(b"9007199254740993"), 3);
     local(&mut map, "", Some(b"false"), 4);
     remote(&mut map, &operation("gone", None, 4), "0000000000000000").unwrap();
-    let bytes = map.encode_snapshot(snapshot_write_options()).unwrap();
-    map.entries.get_mut("gone").unwrap().approved_sseq_upper = Some(99);
-    assert_eq!(
-        map.encode_snapshot(snapshot_write_options()).unwrap(),
-        bytes
-    );
-    let decoded = MapCrdt::decode_snapshot(&bytes, Default::default()).unwrap();
+    let bytes = map
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    map.entries.get_mut("gone").unwrap().tombstone_sseq = Some(99);
+    let approved = map
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    assert_ne!(approved, bytes);
+    let decoded = MapCrdt::decode_snapshot(&approved, Default::default(), None).unwrap();
     let recounted: u64 = decoded
         .entries
         .iter()
@@ -375,10 +409,7 @@ fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
         .sum();
     assert_eq!(map.logical_state_bytes(), recounted);
     assert_eq!(decoded.logical_state_bytes(), recounted);
-    assert_eq!(
-        decoded.entries.get("gone").unwrap().approved_sseq_upper,
-        None
-    );
+    assert_eq!(decoded.tombstone_sseq("gone"), Some(99));
     assert_eq!(
         (
             decoded.len(),
@@ -388,8 +419,10 @@ fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
         (4, 1, 46)
     );
     assert_eq!(
-        decoded.encode_snapshot(snapshot_write_options()).unwrap(),
-        bytes
+        decoded
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap(),
+        approved
     );
     assert_eq!(decoded.shared_value("z"), map.shared_value("z"));
     let mut restored = decoded;
@@ -413,12 +446,16 @@ fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
 fn can_reject_malformed_snapshots_without_replacing_the_crdt() {
     let mut crdt = Crdt::new(crate::DataType::Map);
     let op = operation("kept", Some(b"true"), 1);
-    crdt.execute_local_operation(&OperationContext::try_new(&op, &Cuid::new_nil()).unwrap())
+    crdt.execute_local_operation(&OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap())
         .unwrap();
-    let before = crdt.serialize(snapshot_write_options()).unwrap();
+    let before = crdt
+        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
     let mut source = MapCrdt::default();
     local(&mut source, "a", Some(b"null"), 1);
-    let valid = source.encode_snapshot(snapshot_write_options()).unwrap();
+    let valid = source
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
     let mut cases = (0..valid.len())
         .map(|end| valid[..end].to_vec())
         .collect::<Vec<_>>();
@@ -428,14 +465,18 @@ fn can_reject_malformed_snapshots_without_replacing_the_crdt() {
     for (index, bytes) in cases.iter().enumerate() {
         assert!(
             matches!(
-                crdt.deserialize(bytes, Default::default()),
+                crdt.deserialize(bytes, Default::default(), None),
                 Err(DatatypeError::SnapshotDecode(SnapshotErrorReason::Invalid))
             ),
             "case {index}"
         );
-        assert_eq!(crdt.serialize(snapshot_write_options()).unwrap(), before);
+        assert_eq!(
+            crdt.serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
+            before
+        );
     }
-    crdt.deserialize(&valid, Default::default()).unwrap();
+    crdt.deserialize(&valid, Default::default(), None).unwrap();
     assert_eq!(
         crdt.as_map().unwrap().shared_value("a").as_deref(),
         Some(b"null".as_slice())

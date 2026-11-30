@@ -117,8 +117,7 @@ pub(crate) mod datatype {
 pub(crate) mod sync {
     use std::fmt::{Debug, Display};
 
-    pub(crate) const SNAPSHOT_SIZE_LIMIT: &str =
-        "snapshot exceeds the collection or default decoder limits";
+    pub(crate) const SNAPSHOT_SIZE_LIMIT: &str = "snapshot exceeds a server-side limit";
     pub(crate) const SNAPSHOT_UNAVAILABLE_PREFIX: &str = "snapshot unavailable: ";
 
     pub(crate) const EVENT_LOOP_PREFIX: &str = "event loop: ";
@@ -147,6 +146,7 @@ pub(crate) mod sync {
 
     pub(crate) const INVALID_GC_ACK: &str = "GC acknowledgement exceeds applied checkpoint";
 
+    pub(crate) const SERVER_SEQUENCE_EXHAUSTED: &str = "server sequence exhausted";
     pub(crate) const INVALID_TRANSACTION: &str = "invalid transaction identity or client sequence";
 
     pub(crate) const INVALID_IDENTITY: &str = "invalid datatype identity";
@@ -183,6 +183,15 @@ pub(crate) mod sync {
     pub(crate) const UNBOUNDED_CHANNEL: &str = "unbounded";
 
     pub(crate) const BOUNDED_CHANNEL: &str = "bounded";
+
+    pub(crate) const RESPONSE_IDENTITY_MISMATCH: &str =
+        "response identity does not match the datatype";
+    pub(crate) const UNEXPECTED_RESPONSE_SNAPSHOT: &str =
+        "expected a snapshot only in a subscription response without remote transactions";
+    pub(crate) const INVALID_REMOTE_TRANSACTION: &str =
+        "invalid remote transaction in pull response";
+    pub(crate) const REMOTE_TRANSACTION_COUNT_MISMATCH: &str =
+        "remote transaction count does not match response checkpoint";
 
     pub(crate) fn invalid_response_checkpoint(
         new: impl Display,
@@ -248,7 +257,7 @@ pub(crate) mod snapshot {
     pub(crate) const INVALID_UID_FORMAT: &str =
         "invalid UID format: expected 16 ASCII letters, digits, '-' or '_'";
 
-    pub(crate) const NO_SNAPSHOT_OPERATION: &str = "no snapshot operation";
+    pub(crate) const INVALID_SNAPSHOT_ENVELOPE: &str = "invalid subscription snapshot envelope";
 
     pub(crate) fn with_context(context: impl Display, message: impl Display) -> String {
         format!("{context}: {message}")

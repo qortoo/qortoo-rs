@@ -1,7 +1,7 @@
 use derive_more::Display;
 
-use super::OperationBody;
-use crate::operations::{MemoryMeasurable, Operation};
+use super::{OperationBody, OperationBodyProperties};
+use crate::operations::Operation;
 
 #[derive(Debug, Clone, Display, PartialEq, Eq)]
 #[display("(size:{})", data.len())]
@@ -15,9 +15,13 @@ impl SnapshotBody {
     }
 }
 
-impl MemoryMeasurable for SnapshotBody {
+impl OperationBodyProperties for SnapshotBody {
     fn size(&self) -> u64 {
         self.data.len() as u64
+    }
+
+    fn tombstone_key(&self) -> Option<&str> {
+        None
     }
 }
 

@@ -1,5 +1,5 @@
 use crate::{
-    DatatypeError,
+    DatatypeError, SnapshotLimits,
     datatypes::{
         common::ReturnType,
         crdts::{
@@ -29,7 +29,7 @@ fn apply_set(
     timestamp: &Timestamp,
 ) -> Result<VariableSetOutcome, DatatypeError> {
     let operation = variable_set_operation(value, timestamp.lamport());
-    let context = OperationContext::try_new(&operation, timestamp.cuid())?;
+    let context = OperationContext::try_new(&operation, timestamp.cuid(), None)?;
     variable.apply_set(value, &context)
 }
 
@@ -152,7 +152,7 @@ fn can_execute_and_rollback_local_variable_sets_in_reverse_order() {
     let mut variable = VariableCrdt::default();
     let cuid = Cuid::try_from("0000000000000001").unwrap();
     let first_operation = variable_set_operation(b"first", 1);
-    let first_context = OperationContext::try_new(&first_operation, &cuid).unwrap();
+    let first_context = OperationContext::try_new(&first_operation, &cuid, None).unwrap();
 
     let first_outcome = variable.execute_local_operation(&first_context).unwrap();
     let (first_return, first_action) = first_outcome.into_parts();
@@ -173,7 +173,7 @@ fn can_execute_and_rollback_local_variable_sets_in_reverse_order() {
     assert!(first_previous_state.timestamp().is_initial());
 
     let second_operation = variable_set_operation(b"second", 2);
-    let second_context = OperationContext::try_new(&second_operation, &cuid).unwrap();
+    let second_context = OperationContext::try_new(&second_operation, &cuid, None).unwrap();
     let second_outcome = variable.execute_local_operation(&second_context).unwrap();
     let (second_return, second_action) = second_outcome.into_parts();
     let RollbackAction::Variable(second_action) = second_action else {
@@ -207,11 +207,11 @@ fn can_execute_remote_variable_sets_with_lww_precedence() {
     let mut variable = VariableCrdt::default();
     let cuid = Cuid::try_from("0000000000000001").unwrap();
     let winning_operation = variable_set_operation(b"winning", 2);
-    let winning_context = OperationContext::try_new(&winning_operation, &cuid).unwrap();
+    let winning_context = OperationContext::try_new(&winning_operation, &cuid, None).unwrap();
     variable.execute_remote_operation(&winning_context).unwrap();
 
     let stale_operation = variable_set_operation(b"stale", 1);
-    let stale_context = OperationContext::try_new(&stale_operation, &cuid).unwrap();
+    let stale_context = OperationContext::try_new(&stale_operation, &cuid, None).unwrap();
     variable.execute_remote_operation(&stale_context).unwrap();
 
     assert_eq!(variable.value(), b"winning");
@@ -225,7 +225,7 @@ fn can_reject_a_local_variable_set_without_a_newer_timestamp() {
     let winning_timestamp = Timestamp::new(2, &cuid);
     apply_set(&mut variable, b"winning", &winning_timestamp).unwrap();
     let stale_operation = variable_set_operation(b"winning", 1);
-    let stale_context = OperationContext::try_new(&stale_operation, &cuid).unwrap();
+    let stale_context = OperationContext::try_new(&stale_operation, &cuid, None).unwrap();
 
     let error = variable
         .execute_local_operation(&stale_context)
@@ -245,7 +245,7 @@ fn can_reject_non_variable_operations() {
     let mut variable = VariableCrdt::default();
     let mut operation = Operation::new_counter_increase(1);
     operation.set_lamport(1);
-    let context = OperationContext::try_new(&operation, &Cuid::default()).unwrap();
+    let context = OperationContext::try_new(&operation, &Cuid::default(), None).unwrap();
 
     assert!(variable.execute_local_operation(&context).is_err());
     assert!(variable.execute_remote_operation(&context).is_err());
@@ -257,8 +257,10 @@ fn can_reject_non_variable_operations() {
 fn can_round_trip_an_initial_null_variable_snapshot() {
     let variable = VariableCrdt::default();
 
-    let serialized = variable.encode_snapshot(snapshot_write_options()).unwrap();
-    let decoded = VariableCrdt::decode_snapshot(&serialized, Default::default()).unwrap();
+    let serialized = variable
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    let decoded = VariableCrdt::decode_snapshot(&serialized, Default::default(), None).unwrap();
 
     assert_eq!(&serialized[..4], b"QTSN");
     assert_eq!(decoded, variable);
@@ -275,8 +277,10 @@ fn can_round_trip_a_variable_snapshot_with_its_winning_timestamp() {
     ] {
         apply_set(&mut variable, value, &timestamp).unwrap();
 
-        let serialized = variable.encode_snapshot(snapshot_write_options()).unwrap();
-        let decoded = VariableCrdt::decode_snapshot(&serialized, Default::default()).unwrap();
+        let serialized = variable
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
+        let decoded = VariableCrdt::decode_snapshot(&serialized, Default::default(), None).unwrap();
 
         assert_eq!(decoded.value(), value);
         assert_eq!(decoded, variable);
@@ -289,8 +293,10 @@ fn can_preserve_the_real_timestamp_of_an_explicit_null_set() {
     let explicit_timestamp = timestamp(7, "0000000000000001");
     let mut source = VariableCrdt::default();
     apply_set(&mut source, b"null", &explicit_timestamp).unwrap();
-    let serialized = source.encode_snapshot(snapshot_write_options()).unwrap();
-    let variable = VariableCrdt::decode_snapshot(&serialized, Default::default()).unwrap();
+    let serialized = source
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    let variable = VariableCrdt::decode_snapshot(&serialized, Default::default(), None).unwrap();
 
     assert_eq!(variable.value(), b"null");
     assert_eq!(variable.timestamp(), &explicit_timestamp);
@@ -300,9 +306,9 @@ fn can_preserve_the_real_timestamp_of_an_explicit_null_set() {
 #[test]
 fn can_reject_truncated_variable_snapshots() {
     let bytes = VariableCrdt::default()
-        .encode_snapshot(snapshot_write_options())
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     for end in 0..bytes.len() {
-        assert!(VariableCrdt::decode_snapshot(&bytes[..end], Default::default()).is_err());
+        assert!(VariableCrdt::decode_snapshot(&bytes[..end], Default::default(), None).is_err());
     }
 }

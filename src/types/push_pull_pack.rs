@@ -7,7 +7,7 @@ use std::{
 use crate::{
     DataType, DatatypeState,
     datatypes::common::Attribute,
-    errors::push_pull::PushPullError,
+    errors::{messages::sync as msg, push_pull::PushPullError},
     operations::transaction::Transaction,
     types::{
         checkpoint::CheckPoint,
@@ -60,6 +60,93 @@ impl PushPullPack {
             is_readonly: attr.is_readonly,
             error: None,
         }
+    }
+
+    pub(crate) fn has_snapshot(&self) -> bool {
+        self.snapshot_transaction.is_some()
+    }
+
+    /// Validates a successful Pull against client progress and returns the number of transactions to skip.
+    pub(crate) fn validate_pull_response(
+        &self,
+        attr: &Attribute,
+        client_state: DatatypeState,
+        applied: &CheckPoint,
+        sent_cseq: u64,
+        continue_sync: bool,
+    ) -> Result<usize, PushPullError> {
+        let bootstrap = self.has_snapshot()
+            && matches!(
+                client_state,
+                DatatypeState::Subscribing | DatatypeState::SubscribingOrCreating
+            );
+        if self.collection != attr.client_common.collection
+            || self.cuid != attr.client_common.cuid
+            || self.key != attr.key
+            || self.r#type != attr.r#type
+            || (bootstrap && self.duid.is_nil())
+            || (!bootstrap && self.duid != attr.get_duid())
+        {
+            return Err(PushPullError::ProtocolViolation(
+                msg::RESPONSE_IDENTITY_MISMATCH.into(),
+            ));
+        }
+        if self.has_snapshot() && (!bootstrap || !self.transactions.is_empty()) {
+            return Err(PushPullError::ProtocolViolation(
+                msg::UNEXPECTED_RESPONSE_SNAPSHOT.into(),
+            ));
+        }
+        let new = &self.checkpoint;
+        if self.sseq_gc_safe > new.sseq
+            || new.cseq > sent_cseq
+            || new.cseq < applied.cseq
+            || (continue_sync && new.sseq == applied.sseq)
+            || new.sseq < applied.sseq
+            || new.sseq - applied.sseq < new.cseq - applied.cseq
+        {
+            return Err(PushPullError::ProtocolViolation(
+                msg::invalid_response_checkpoint(new, applied, sent_cseq),
+            ));
+        }
+        if self.has_snapshot() {
+            return Ok(0);
+        }
+        let expected_new_count = (new.sseq - applied.sseq) - (new.cseq - applied.cseq);
+        self.validate_remote_transactions(applied.sseq, expected_new_count)
+    }
+
+    /// Validates the remote list and returns how many leading transactions to skip because they were already applied.
+    fn validate_remote_transactions(
+        &self,
+        applied_sseq: u64,
+        expected_new_count: u64,
+    ) -> Result<usize, PushPullError> {
+        let mut prev_sseq = 0;
+        let mut transactions_to_skip = 0;
+        for tx in &self.transactions {
+            if tx.sseq <= prev_sseq
+                || tx.sseq > self.checkpoint.sseq
+                || tx.cuid == self.cuid
+                || tx.cseq == 0
+                || !tx.has_operations_for(self.r#type)
+            {
+                return Err(PushPullError::ProtocolViolation(
+                    msg::INVALID_REMOTE_TRANSACTION.into(),
+                ));
+            }
+            prev_sseq = tx.sseq;
+            if tx.sseq <= applied_sseq {
+                transactions_to_skip += 1;
+            }
+        }
+        if usize::try_from(expected_new_count).ok()
+            != Some(self.transactions.len() - transactions_to_skip)
+        {
+            return Err(PushPullError::ProtocolViolation(
+                msg::REMOTE_TRANSACTION_COUNT_MISMATCH.into(),
+            ));
+        }
+        Ok(transactions_to_skip)
     }
 
     pub(crate) fn with_error(mut self, error: PushPullError) -> Self {
@@ -120,7 +207,7 @@ impl Display for PushPullPack {
             attr.push_str("rw");
         }
 
-        if self.snapshot_transaction.is_some() {
+        if self.has_snapshot() {
             attr.push_str("|sn");
         }
 

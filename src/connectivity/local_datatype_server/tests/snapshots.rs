@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::{
-    SnapshotDecodeLimits, SnapshotErrorReason, datatypes::Crdt, operations::body::OperationBody,
+    SnapshotErrorReason, SnapshotLimits, datatypes::Crdt, operations::body::OperationBody,
 };
 
 #[test]
@@ -213,7 +213,7 @@ fn can_serve_a_snapshot_without_accessing_client_state(#[case] keep_busy_handle:
     };
     let mut restored = Crdt::new(DataType::Counter);
     restored
-        .deserialize(&body.data, Default::default())
+        .deserialize(&body.data, Default::default(), None)
         .unwrap();
     assert_eq!(restored.as_counter().unwrap().value(), 7);
     assert!(pulled.transactions.is_empty());
@@ -282,7 +282,7 @@ fn can_apply_snapshot_policy_for_each_available_writer_and_datatype() {
                 assert_eq!(body.data[7], compression.id());
                 let mut restored = Crdt::new(kind);
                 restored
-                    .deserialize(&body.data, Default::default())
+                    .deserialize(&body.data, Default::default(), None)
                     .unwrap();
                 match kind {
                     DataType::Counter => assert_eq!(restored.as_counter().unwrap().value(), 7),
@@ -319,7 +319,9 @@ fn can_keep_subscription_progress_when_snapshot_capture_fails() {
     let mut operation = Operation::new_variable_set(Box::from(b"not-json".as_slice()));
     operation.set_lamport(1);
     invalid
-        .execute_remote_operation(&OperationContext::try_new(&operation, &create.cuid).unwrap())
+        .execute_remote_operation(
+            &OperationContext::try_new(&operation, &create.cuid, None).unwrap(),
+        )
         .unwrap();
     let valid = std::mem::replace(&mut server.synced.crdt, invalid);
     let subscribe =
@@ -343,10 +345,10 @@ fn can_keep_subscription_progress_when_snapshot_capture_fails() {
 }
 
 #[rstest]
-#[case::input(SnapshotDecodeLimits { max_input_bytes: 0, ..Default::default() })]
-#[case::raw(SnapshotDecodeLimits { max_raw_bytes: 0, ..Default::default() })]
+#[case::input(SnapshotLimits { max_frame_bytes: 0, ..Default::default() })]
+#[case::raw(SnapshotLimits { max_raw_bytes: 0, ..Default::default() })]
 fn can_disable_after_a_snapshot_limit_failure_without_installing_state(
-    #[case] limits: SnapshotDecodeLimits,
+    #[case] limits: SnapshotLimits,
 ) {
     let f = TestFixture::new(get_test_ids!());
     let creator = f.client("creator");
@@ -492,7 +494,7 @@ fn can_keep_syncing_when_a_new_subscription_exceeds_the_snapshot_limit() {
     assert_eq!(
         rejected.error,
         Some(PushPullError::SnapshotUnavailable(
-            "snapshot exceeds the collection or default decoder limits".into()
+            "snapshot exceeds a server-side limit".into()
         ))
     );
     assert!(rejected.snapshot_transaction.is_none());
@@ -526,8 +528,6 @@ fn can_keep_syncing_when_a_new_subscription_exceeds_the_snapshot_limit() {
 
 #[test]
 fn can_subscribe_with_one_snapshot_larger_than_the_batch_target() {
-    use crate::operations::MemoryMeasurable;
-
     let f = TestFixture::new(get_test_ids!());
     let mut writer = snapshot_write_options();
     writer.compression = crate::SnapshotCompression::None;
@@ -560,4 +560,91 @@ fn can_subscribe_with_one_snapshot_larger_than_the_batch_target() {
     });
     reader.sync().unwrap();
     assert_eq!(reader.get::<String>().unwrap(), value);
+}
+
+#[test]
+fn can_replace_in_flight_map_removes_with_subscription_snapshot_approvals() {
+    let f = TestFixture::new(get_test_ids!());
+    let creator = f.client("creator");
+    let source = creator.create_datatype(f.key.clone()).build_map().unwrap();
+    source
+        .transaction("seed", |map| {
+            map.put("x", &1)?;
+            map.put("y", &2)?;
+            Ok(())
+        })
+        .unwrap();
+    source.remove("x").unwrap();
+    source.remove("y").unwrap();
+    source.put("live", &3).unwrap();
+    source.sync().unwrap();
+    let server = f.server();
+    {
+        let backend = server.read();
+        let map = backend.synced.crdt.as_map().unwrap();
+        assert_eq!(map.tombstone_sseq("x"), Some(2));
+        assert_eq!(map.tombstone_sseq("y"), Some(3));
+    }
+
+    let client = f.client("subscriber");
+    let replica = client
+        .subscribe_or_create_datatype(f.key.clone())
+        .build_map()
+        .unwrap();
+    let wired = server
+        .read()
+        .get_wired_datatype(&client.get_cuid())
+        .unwrap();
+    let interceptor = wired.get_wired_interceptor();
+    let writing_replica = replica.clone();
+    let weak = Arc::downgrade(&wired);
+    interceptor.set_after_pull(move |pull| {
+        assert!(pull.has_snapshot());
+        assert_eq!(pull.checkpoint, CheckPoint::new(4, 0));
+        writing_replica.put("x", &4).unwrap();
+        writing_replica.remove("x").unwrap();
+        let wired = weak.upgrade().unwrap();
+        let state = wired.core.mutable.read();
+        assert_eq!(state.push_buffer.iter().count(), 2);
+        assert_eq!(state.crdt.as_map().unwrap().tombstone_sseq("x"), None);
+        Ok(())
+    });
+    let result = replica.sync();
+    interceptor.set_after_pull(|_| Ok(()));
+    result.unwrap();
+    {
+        let state = wired.core.mutable.read();
+        assert!(state.push_buffer.is_empty());
+        let map = state.crdt.as_map().unwrap();
+        for (key, sseq) in [("x", 2), ("y", 3)] {
+            assert_eq!(map.tombstone_sseq(key), Some(sseq));
+        }
+        assert!(map.contains_key("live"));
+        assert_eq!(map.tombstone_sseq("live"), None);
+    }
+    replica.put("x", &5).unwrap();
+    replica.remove("x").unwrap();
+    assert_eq!(
+        wired
+            .core
+            .mutable
+            .read()
+            .crdt
+            .as_map()
+            .unwrap()
+            .tombstone_sseq("x"),
+        None
+    );
+    replica.sync().unwrap();
+    assert_eq!(
+        wired
+            .core
+            .mutable
+            .read()
+            .crdt
+            .as_map()
+            .unwrap()
+            .tombstone_sseq("x"),
+        Some(6)
+    );
 }

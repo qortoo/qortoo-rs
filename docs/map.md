@@ -2,7 +2,16 @@
 
 A Map stores one independently versioned JSON value per key. Use `build_map()` on a
 [datatype builder](client-and-datatype-builder.md) to create or subscribe to a Map.
-GC approval and physical tombstone reclamation are not enabled.
+LocalConnectivity records the server sequence of an accepted deletion on the matching
+backend tombstone. The backend publishes that approval with the successful write batch.
+A client records the server sequence when it applies a winning remote deletion.
+Replaying the same deletion preserves the tombstone and its sequence.
+After a successful Pull page, the client records the exact server sequence of each
+acknowledged local Remove whose key and timestamp still match the current tombstone.
+See [connectivity](connectivity.md) for the page acknowledgement contract.
+A subscription snapshot carries the exact server sequence of each winning Remove.
+LocalConnectivity removes a tombstone once its sequence falls within the server's GC boundary.
+Subscribed clients apply the same rule after processing the final Pull page.
 
 ```rust
 let map = client.subscribe_or_create_datatype("settings").build_map()?;
@@ -82,13 +91,13 @@ The [Map snapshot payload](snapshot-format.md#map-payload) uses the common QTSN 
 a snapshot-local CUID table, and codec-encoded blocks of 32 rows in strictly ascending key
 order. Both live entries and tombstones retain their timestamps; live JSON null remains
 distinct from a tombstone. The format document specifies fields, padding, and validation.
-Decoding builds a validated temporary map before replacing state. The snapshot receiver
-counts live entries and tombstones toward `SnapshotDecodeLimits::max_map_entries`
-(1,000,000 by default). An operation stream can grow a Map beyond this limit, at which point
-a receiver with that limit will reject its snapshot.
-Counts and logical byte totals are recomputed and local GC approvals are cleared.
-Validated snapshot approval and GC integration remain future work; snapshots alone do not
-authorize reclamation.
+The snapshot byte limits apply during encoding and decoding. The receiver uses the declared
+entry count to validate the block layout and builds a temporary Map before replacing state.
+Decoding recomputes counts and logical byte totals and preserves stored deletion sequences.
+During subscription, the receiver also checks each deletion sequence against the snapshot head.
+A subsequent local Put or Remove replaces that entry and its approval. Ending the subscription
+or starting recovery for a new generation preserves deletion sequences in the retained Map.
+A successful recovery snapshot replaces the retained Map with the server's state.
 
 ## Rationale
 

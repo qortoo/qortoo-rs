@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use derive_more::Display;
 
 use super::{
@@ -8,11 +10,23 @@ use super::{
     variable_crdt::VariableCrdt,
 };
 use crate::{
-    DataType, DatatypeError, SnapshotDecodeLimits, SnapshotWriteOptions,
+    DataType, DatatypeError, SnapshotLimits, SnapshotWriteOptions,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::transaction::Transaction,
     types::operation_context::OperationContext,
 };
+
+/// Datatype-specific approval and reclamation of tombstones.
+pub(crate) trait GarbageCollect {
+    /// Records each accepted transaction’s server sequence on its still-current local tombstones.
+    fn acknowledge_local_tombstones(
+        &mut self,
+        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
+    );
+
+    /// Reclaims eligible tombstones with an accepted sequence at or below the safe boundary.
+    fn collect_tombstones(&mut self, safe_sseq: u64);
+}
 
 #[derive(Debug, Display)]
 pub enum Crdt {
@@ -89,7 +103,7 @@ impl Crdt {
         lamport: &mut u64,
     ) -> Result<(), DatatypeError> {
         for op in tx.iter() {
-            let context = OperationContext::try_new(op, &tx.cuid)?;
+            let context = OperationContext::try_new(op, &tx.cuid, Some(tx.sseq))?;
             self.execute_remote_operation(&context)?;
             *lamport = (*lamport).max(op.lamport);
         }
@@ -124,38 +138,56 @@ impl Crdt {
         }
     }
 
-    pub(crate) fn serialize_with_limits(
+    pub(crate) fn serialize(
         &self,
         options: SnapshotWriteOptions,
-        limits: SnapshotDecodeLimits,
+        limits: SnapshotLimits,
     ) -> Result<Box<[u8]>, DatatypeError> {
         match self {
-            Self::Counter(c) => c.encode_snapshot_with_limits(options, limits),
-            Self::Variable(v) => v.encode_snapshot_with_limits(options, limits),
-            Self::Map(m) => m.encode_snapshot_with_limits(options, limits),
+            Self::Counter(c) => c.encode_snapshot(options, limits),
+            Self::Variable(v) => v.encode_snapshot(options, limits),
+            Self::Map(m) => m.encode_snapshot(options, limits),
         }
         .map_err(DatatypeError::SnapshotEncode)
     }
 
-    #[cfg(test)]
-    pub fn serialize(&self, options: SnapshotWriteOptions) -> Result<Box<[u8]>, DatatypeError> {
-        self.serialize_with_limits(options, super::snapshot::UNLIMITED)
-    }
-
-    pub fn deserialize(
+    /// Replaces the current state after the snapshot has been fully decoded and validated.
+    pub(crate) fn deserialize(
         &mut self,
         serialized: &[u8],
-        limits: SnapshotDecodeLimits,
+        limits: SnapshotLimits,
+        head: Option<super::SnapshotHead>,
     ) -> Result<(), DatatypeError> {
         let candidate = match self {
-            Self::Counter(_) => CounterCrdt::decode_snapshot(serialized, limits).map(Self::Counter),
-            Self::Variable(_) => {
-                VariableCrdt::decode_snapshot(serialized, limits).map(Self::Variable)
+            Self::Counter(_) => {
+                CounterCrdt::decode_snapshot(serialized, limits, head).map(Self::Counter)
             }
-            Self::Map(_) => MapCrdt::decode_snapshot(serialized, limits).map(Self::Map),
+            Self::Variable(_) => {
+                VariableCrdt::decode_snapshot(serialized, limits, head).map(Self::Variable)
+            }
+            Self::Map(_) => MapCrdt::decode_snapshot(serialized, limits, head).map(Self::Map),
         }
         .map_err(DatatypeError::SnapshotDecode)?;
         *self = candidate;
         Ok(())
+    }
+}
+
+impl GarbageCollect for Crdt {
+    fn acknowledge_local_tombstones(
+        &mut self,
+        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
+    ) {
+        match self {
+            Self::Map(map) => map.acknowledge_local_tombstones(transactions),
+            Self::Counter(_) | Self::Variable(_) => {}
+        }
+    }
+
+    fn collect_tombstones(&mut self, safe_sseq: u64) {
+        match self {
+            Self::Map(map) => map.collect_tombstones(safe_sseq),
+            Self::Counter(_) | Self::Variable(_) => {}
+        }
     }
 }

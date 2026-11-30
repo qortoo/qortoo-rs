@@ -98,8 +98,8 @@ until the server can accept them. Already accepted remote transactions and snaps
 bypass write admission.
 
 The backend encodes a snapshot when a client subscribes. The complete frame must fit
-both `max_snapshot_bytes` and the default decoder input limit. The raw payload and
-Map entry count (including tombstones) must also fit the default decoder limits.
+both `max_snapshot_bytes` and the default `SnapshotLimits::max_frame_bytes`. The raw
+payload must fit the default `SnapshotLimits::max_raw_bytes`.
 Exceeding any of these limits fails the subscription with `E307` before the server
 records subscription progress. Existing subscribers can continue syncing transactions
 while new subscriptions fail. A new subscription can succeed once the state fits again.
@@ -317,6 +317,10 @@ created on subscription, not on every push. The boundary includes successfully a
 transactions even if their originating client lost its response. It excludes edits that have
 not been sent. The snapshot transaction's envelope CUID is nil; originating CUIDs inside CRDT
 conflict metadata are preserved, and the subscriber retains its own local identity.
+The receiver requires a non-nil response DUID, a single Snapshot operation with transaction
+cseq zero, a snapshot sseq matching the response checkpoint, and an empty transaction tail.
+Successful installation restores the envelope clock and the response checkpoint's cseq.
+Envelope or decode failure preserves the previous state and pending writes until recovery runs.
 
 `LocalConnectivity::new_arc()` uses `SnapshotWriteOptions::default()`: native bitcode
 and Zstd level 1. Both APIs require `snapshot-bitcode` and `snapshot-zstd`.
@@ -516,8 +520,29 @@ Automatic snapshot recovery resets the client GC acknowledgement along with the 
 floor. Snapshot replacement still discards writes committed while waiting for the snapshot.
 `NullConnectivity` returns zero GC progress and performs no collection.
 
-These fields provide coordination only. Counter and Variable have no tombstone collection
-hook, and no datatype physically reclaims tombstones here. Candidate acceptance tracking,
-rollback/reference safety, Map integration, and resource limits remain separate work.
+LocalConnectivity records each accepted Map deletion's server sequence only on the
+current tombstone with the matching key, Lamport time, and writer. A rejected write
+batch discards its candidate approvals along with its state changes. For a successful Pull without a snapshot, the client validates the response identity
+and checks that remote transactions have strictly increasing positive server sequences
+within the response checkpoint. It skips the prefix at or below its applied checkpoint.
+The remaining count must equal the server sequence advance minus the acknowledged
+client sequence advance, since the server omits the client’s own writes.
+
+When applying the remaining transactions, the client records each winning Remove’s
+server sequence on its tombstone. A stale or duplicate Remove leaves the current entry unchanged. If a later operation fails, earlier deletions keep
+their approvals. The checkpoint, push buffer, and GC acknowledgement advance only
+after successful response processing. On a successful page without a snapshot, the
+client pairs the acknowledged local transactions in buffer order with the server sequences
+missing from the new remote suffix. Each local Map Remove in a transaction receives that
+transaction's sequence if its key, Lamport time, and writer still identify the current
+tombstone. A later Put or Remove therefore keeps its own state across a retry.
+Each Map tombstone in a subscription snapshot carries its winning Remove's exact server
+sequence D. The client checks `0 < D ≤ checkpoint.sseq` before installing the snapshot.
+When the server advances the global GC boundary, it removes current Map tombstones with
+an accepted sequence D at or below that boundary. After successfully applying a final Pull
+page in the Subscribed state, the client uses the boundary in that response to do the same
+under the transaction gate. Intermediate pages retain tombstones because later history pages
+can contain older writes that lost to the deletion. Collection reduces the Map's tombstone
+count and byte totals and preserves its Lamport clock.
 Subscription expiry belongs to a future server backend. A GC boundary is not by itself
 permission to delete arbitrary CRDT metadata.
