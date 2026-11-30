@@ -520,8 +520,7 @@ Automatic snapshot recovery resets the client GC acknowledgement along with the 
 floor. Snapshot replacement still discards writes committed while waiting for the snapshot.
 `NullConnectivity` returns zero GC progress and performs no collection.
 
-These fields provide coordination only. Counter and Variable have no tombstone collection
-hook, and no datatype physically reclaims tombstones here. LocalConnectivity records each accepted Map deletion's server sequence only on the
+LocalConnectivity records each accepted Map deletion's server sequence only on the
 current tombstone with the matching key, Lamport time, and writer. A rejected write
 batch discards its candidate approvals along with its state changes. For a successful Pull without a snapshot, the client validates the response identity
 and checks that remote transactions have strictly increasing positive server sequences
@@ -539,8 +538,11 @@ transaction's sequence if its key, Lamport time, and writer still identify the c
 tombstone. A later Put or Remove therefore keeps its own state across a retry.
 Each Map tombstone in a subscription snapshot carries its winning Remove's exact server
 sequence D. The client checks `0 < D ≤ checkpoint.sseq` before installing the snapshot.
-A future client collector must use an active subscription with a completed bootstrap for the
-current generation. It must check D against that subscription's server GC boundary and verify
-the other collection conditions.
+When the server advances the global GC boundary, it removes current Map tombstones with
+an accepted sequence D at or below that boundary. After successfully applying a final Pull
+page in the Subscribed state, the client uses the boundary in that response to do the same
+under the transaction gate. Intermediate pages retain tombstones because later history pages
+can contain older writes that lost to the deletion. Collection reduces the Map's tombstone
+count and byte totals and preserves its Lamport clock.
 Subscription expiry belongs to a future server backend. A GC boundary is not by itself
 permission to delete arbitrary CRDT metadata.

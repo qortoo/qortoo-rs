@@ -16,6 +16,18 @@ use crate::{
     types::operation_context::OperationContext,
 };
 
+/// Datatype-specific approval and reclamation of tombstones.
+pub(crate) trait GarbageCollect {
+    /// Records each accepted transaction’s server sequence on its still-current local tombstones.
+    fn acknowledge_local_tombstones(
+        &mut self,
+        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
+    );
+
+    /// Reclaims eligible tombstones with an accepted sequence at or below the safe boundary.
+    fn collect_tombstones(&mut self, safe_sseq: u64);
+}
+
 #[derive(Debug, Display)]
 pub enum Crdt {
     Counter(CounterCrdt),
@@ -80,17 +92,6 @@ impl Crdt {
             Crdt::Counter(c) => c.execute_local_operation(context),
             Crdt::Variable(v) => v.execute_local_operation(context),
             Crdt::Map(m) => m.execute_local_operation(context),
-        }
-    }
-
-    pub(crate) fn acknowledge_local_transactions(
-        &mut self,
-        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
-    ) {
-        if let Self::Map(map) = self {
-            for (tx, sseq) in transactions {
-                map.acknowledge_local_removes(&tx, sseq);
-            }
         }
     }
 
@@ -169,5 +170,24 @@ impl Crdt {
         .map_err(DatatypeError::SnapshotDecode)?;
         *self = candidate;
         Ok(())
+    }
+}
+
+impl GarbageCollect for Crdt {
+    fn acknowledge_local_tombstones(
+        &mut self,
+        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
+    ) {
+        match self {
+            Self::Map(map) => map.acknowledge_local_tombstones(transactions),
+            Self::Counter(_) | Self::Variable(_) => {}
+        }
+    }
+
+    fn collect_tombstones(&mut self, safe_sseq: u64) {
+        match self {
+            Self::Map(map) => map.collect_tombstones(safe_sseq),
+            Self::Counter(_) | Self::Variable(_) => {}
+        }
     }
 }

@@ -5,7 +5,7 @@ use std::{
 
 use rpds::RedBlackTreeMapSync;
 
-use super::{LocalOperationOutcome, RollbackAction, timed_node::TimedNode};
+use super::{LocalOperationOutcome, RollbackAction, crdt::GarbageCollect, timed_node::TimedNode};
 use crate::{
     DatatypeError,
     datatypes::common::ReturnType,
@@ -207,16 +207,6 @@ impl MapCrdt {
         Ok(())
     }
 
-    pub(crate) fn acknowledge_local_removes(&mut self, tx: &Transaction, sseq: u64) {
-        for op in tx.iter() {
-            if let Some(key) = op.tombstone_key()
-                && let Some(entry) = self.entries.get_mut(key)
-            {
-                entry.acknowledge_remove(&Timestamp::new(op.lamport, &tx.cuid), sseq);
-            }
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn tombstone_sseq(&self, key: &str) -> Option<u64> {
         self.entries.get(key)?.tombstone_sseq
@@ -260,6 +250,36 @@ impl MapCrdt {
     ) -> Result<(), DatatypeError> {
         self.replace(action.key, action.previous)?;
         Ok(())
+    }
+}
+
+impl GarbageCollect for MapCrdt {
+    fn acknowledge_local_tombstones(
+        &mut self,
+        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
+    ) {
+        for (tx, accepted_sseq) in transactions {
+            for op in tx.iter() {
+                if let Some(key) = op.tombstone_key()
+                    && let Some(entry) = self.entries.get_mut(key)
+                {
+                    entry.acknowledge_remove(&Timestamp::new(op.lamport, &tx.cuid), accepted_sseq);
+                }
+            }
+        }
+    }
+
+    fn collect_tombstones(&mut self, safe_sseq: u64) {
+        if self.tombstone_count == 0 || safe_sseq == 0 {
+            return;
+        }
+        // The persistent root keeps iteration valid while the current tree is updated.
+        for (key, entry) in self.entries.clone().iter() {
+            if entry.v.is_none() && entry.tombstone_sseq.is_some_and(|seq| seq <= safe_sseq) {
+                self.replace(key.clone(), None)
+                    .expect("removing an accounted entry can only decrease state size");
+            }
+        }
     }
 }
 

@@ -349,3 +349,79 @@ fn can_acknowledge_local_map_removes_across_lost_and_paginated_pulls() {
     assert_eq!(approval("z"), Some(5));
     assert_eq!(approval("x"), Some(3));
 }
+
+#[test]
+fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
+    let f = TestFixture::new(get_test_ids!());
+    let writer = f.client("writer");
+    let map = writer.create_datatype(f.key.clone()).build_map().unwrap();
+    map.put("k", &1).unwrap();
+    map.sync().unwrap();
+    let reader = f.client("peer");
+    let peer = reader
+        .subscribe_datatype(f.key.clone())
+        .build_map()
+        .unwrap();
+    peer.sync().unwrap();
+    peer.put("k", &2).unwrap();
+
+    map.transaction("delete", |map| {
+        map.put("k", &3)?;
+        map.remove("k")?;
+        Ok(())
+    })
+    .unwrap();
+    map.sync().unwrap();
+    map.sync().unwrap();
+    let server = f.server();
+    let retained_bytes = map.get_state_bytes();
+    assert!(retained_bytes > 0);
+    assert_eq!(
+        server
+            .read()
+            .synced
+            .crdt
+            .as_map()
+            .unwrap()
+            .tombstone_sseq("k"),
+        Some(2)
+    );
+
+    peer.sync().unwrap();
+    assert!(!peer.contains_key("k"));
+    assert_eq!(peer.get_state_bytes(), retained_bytes);
+    let (mut uncollected, mut clock) = {
+        let server = server.read();
+        assert!(server.synced.sseq_gc_safe < 2);
+        (server.synced.crdt.fork_for_batch(), server.synced.lamport)
+    };
+    peer.sync().unwrap();
+    assert_eq!(server.read().synced.sseq_gc_safe, 2);
+    assert_eq!(server.read().synced.crdt.logical_state_bytes(), 0);
+    assert_eq!(peer.get_state_bytes(), 0);
+    map.sync().unwrap();
+    assert_eq!(map.get_state_bytes(), 0);
+
+    let newcomer = f.client("newcomer");
+    let fresh = newcomer
+        .subscribe_datatype(f.key.clone())
+        .build_map()
+        .unwrap();
+    fresh.sync().unwrap();
+    assert_eq!(fresh.get_state_bytes(), 0);
+    fresh.put("k", &4).unwrap();
+    fresh.sync().unwrap();
+    {
+        let server = server.read();
+        let recreation = server.synced.history.back().unwrap();
+        assert!(recreation.operations[0].lamport > clock);
+        uncollected
+            .execute_remote_transaction(recreation, &mut clock)
+            .unwrap();
+        assert_eq!(uncollected.as_map(), server.synced.crdt.as_map());
+    }
+    map.sync().unwrap();
+    peer.sync().unwrap();
+    assert_eq!(map.get::<i32>("k").unwrap(), Some(4));
+    assert_eq!(peer.get::<i32>("k").unwrap(), Some(4));
+}

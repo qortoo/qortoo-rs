@@ -10,7 +10,8 @@ After a successful Pull page, the client records the exact server sequence of ea
 acknowledged local Remove whose key and timestamp still match the current tombstone.
 See [connectivity](connectivity.md) for the page acknowledgement contract.
 A subscription snapshot carries the exact server sequence of each winning Remove.
-Physical reclamation remains pending.
+LocalConnectivity removes a tombstone once its sequence falls within the server's GC boundary.
+Subscribed clients apply the same rule after processing the final Pull page.
 
 ```rust
 let map = client.subscribe_or_create_datatype("settings").build_map()?;

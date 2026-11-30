@@ -2,7 +2,7 @@ use tracing::{instrument, warn};
 
 use crate::{
     DatatypeError, DatatypeState, ServerRejectReason,
-    datatypes::mutable::MutableDatatype,
+    datatypes::{GarbageCollect, mutable::MutableDatatype},
     errors::{
         datatypes::{DatatypeErrorWithAction, RecoveryAction},
         messages::sync as msg,
@@ -60,6 +60,12 @@ impl<'a> PullHandler<'a> {
         self.apply_response()?;
         let local_sseqs = self.local_sseqs();
         self.mutable.finish_pull(local_sseqs, self.pulled_ppp.state);
+        // Later pages may still contain older writes accepted before the boundary was issued.
+        if self.pulled_ppp.state == DatatypeState::Subscribed && !self.pulled_ppp.has_more {
+            self.mutable
+                .crdt
+                .collect_tombstones(self.pulled_ppp.sseq_gc_safe);
+        }
         Ok(self.continue_sync)
     }
 
@@ -406,6 +412,58 @@ mod tests_push_handlers {
     }
 
     #[test]
+    fn can_keep_a_tombstone_until_older_writes_on_later_pages_have_been_applied() {
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::Map),
+            DatatypeState::Subscribed,
+            Default::default(),
+        );
+        let writer = Cuid::new();
+        let mut deletion = response(&mutable, CheckPoint::new(1, 0));
+        deletion.transactions.push(remote_tx(
+            &writer,
+            1,
+            5,
+            Operation::new_map_remove("k".into()),
+        ));
+        PullHandler::new(&deletion, &mut mutable, 0, false)
+            .apply()
+            .unwrap();
+
+        let mut first = response(&mutable, CheckPoint::new(2, 0));
+        first.has_more = true;
+        first.sseq_gc_safe = 1;
+        first.transactions.push(remote_tx(
+            &writer,
+            2,
+            6,
+            Operation::new_map_remove("keep".into()),
+        ));
+        assert!(
+            PullHandler::new(&first, &mut mutable, 0, false)
+                .apply()
+                .unwrap()
+        );
+        assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("k"), Some(1));
+
+        let mut last = response(&mutable, CheckPoint::new(3, 0));
+        last.sseq_gc_safe = 1;
+        last.transactions.push(remote_tx(
+            &Cuid::new(),
+            3,
+            2,
+            Operation::new_map_put("k".into(), b"1".as_slice().into()),
+        ));
+        PullHandler::new(&last, &mut mutable, 0, false)
+            .apply()
+            .unwrap();
+        let map = mutable.crdt.as_map().unwrap();
+        assert!(!map.contains_key("k"));
+        assert_eq!(map.tombstone_sseq("k"), None);
+        assert_eq!(map.tombstone_sseq("keep"), Some(2));
+    }
+
+    #[test]
     fn can_retry_a_rejected_map_snapshot_without_transferring_old_approvals() {
         use crate::utils::test_utils::snapshot_write_options;
 
@@ -555,6 +613,7 @@ mod tests_push_handlers {
         mutable.set_state(DatatypeState::Unsubscribing);
         let mut pack = response(&mutable, CheckPoint::new(2, 1));
         pack.state = DatatypeState::Disabled;
+        pack.sseq_gc_safe = 2;
         pack.transactions.push(remote_tx(
             &Cuid::new(),
             2,

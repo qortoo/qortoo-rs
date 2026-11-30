@@ -10,7 +10,7 @@ use tracing::{instrument, trace};
 use crate::{
     DataType, DatatypeError, DatatypeState, SnapshotErrorReason, SnapshotLimits,
     connectivity::local_collection_config::LocalCollectionConfig,
-    datatypes::{Crdt, common::Attribute, event_loop::Event, wired::WiredDatatype},
+    datatypes::{Crdt, GarbageCollect, common::Attribute, event_loop::Event, wired::WiredDatatype},
     errors::{connectivity::ConnectivityError, messages::sync as msg, push_pull::PushPullError},
     operations::{Operation, transaction::Transaction},
     types::{
@@ -176,6 +176,20 @@ impl SyncedState {
             .is_some_and(|tx| tx.sseq <= sseq_history_prunable)
         {
             self.sseq_history_pruned = self.history.pop_front().unwrap().sseq;
+        }
+    }
+
+    fn advance_gc_boundary(&mut self) {
+        // With no protected subscribers, keep the last issued GC boundary.
+        if let Some(boundary) = self
+            .checkpoints
+            .values()
+            .map(|cp| cp.sseq_gc_for_client)
+            .min()
+            && boundary > self.sseq_gc_safe
+        {
+            self.crdt.collect_tombstones(boundary);
+            self.sseq_gc_safe = boundary;
         }
     }
 
@@ -515,16 +529,7 @@ impl LocalDatatypeServer {
         } else {
             // Retain response Arcs before removing history needed by a delayed request.
             self.synced.prune_history();
-            // With no protected subscribers, keep the last issued GC boundary.
-            if let Some(boundary) = self
-                .synced
-                .checkpoints
-                .values()
-                .map(|cp| cp.sseq_gc_for_client)
-                .min()
-            {
-                self.synced.sseq_gc_safe = boundary;
-            }
+            self.synced.advance_gc_boundary();
         }
         pulled.sseq_gc_safe = self.synced.sseq_gc_safe;
         pulled

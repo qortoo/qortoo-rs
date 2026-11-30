@@ -3,7 +3,7 @@ pub mod common;
 mod core;
 pub mod counter;
 mod crdts;
-pub(crate) use crdts::Crdt;
+pub(crate) use crdts::{Crdt, GarbageCollect};
 pub mod datatype;
 pub mod datatype_set;
 mod effects;

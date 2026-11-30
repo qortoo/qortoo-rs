@@ -6,7 +6,7 @@ use crate::{
     DatatypeError, DatatypeHandler, DatatypeState, ServerRejectReason,
     datatypes::{
         common::{Attribute, ReturnType},
-        crdts::{Crdt, LocalOperationOutcome, SnapshotHead},
+        crdts::{Crdt, GarbageCollect, LocalOperationOutcome, SnapshotHead},
         effects::{DatatypeEffect, DatatypeEffectBatch},
         handler::HandlersManager,
         push_buffer::{MemoryPushBuffer, PushBuffer},
@@ -90,7 +90,7 @@ impl MutableDatatype {
         // A validated history page supplies one sseq per dequeued transaction, in cseq order.
         // A snapshot supplies none: reclaim the writes without assigning tombstone sseqs.
         self.crdt
-            .acknowledge_local_transactions(acknowledged.into_iter().zip(local_sseqs));
+            .acknowledge_local_tombstones(acknowledged.into_iter().zip(local_sseqs));
         if self.push_buffer.is_empty() {
             self.sseq_gc_safe = self.checkpoint.sseq;
         }
