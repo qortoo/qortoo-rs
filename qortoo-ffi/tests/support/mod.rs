@@ -16,7 +16,8 @@ use std::{
 
 use qortoo_ffi::{
     QortooClient, QortooCounter, QortooError, QortooLocalConnectivity, QortooVariable,
-    qortoo_client_free, qortoo_counter_free, qortoo_local_connectivity_free, qortoo_string_free,
+    qortoo_client_free, qortoo_client_new, qortoo_counter_free, qortoo_local_connectivity_free,
+    qortoo_local_connectivity_new, qortoo_local_connectivity_set_realtime, qortoo_string_free,
     qortoo_variable_free,
 };
 
@@ -118,6 +119,25 @@ pub fn unique_name(prefix: &str) -> String {
 
 pub fn unique_cstring(prefix: &str) -> CString {
     CString::new(unique_name(prefix)).expect("generated name never contains a NUL")
+}
+
+/// Disables automatic Push/Pull so tests can inspect pre-sync datatype states.
+pub fn new_manual_sync_client() -> ClientGuard {
+    let collection = unique_cstring("collection");
+    let alias = unique_cstring("client");
+    let connectivity = ConnGuard(qortoo_local_connectivity_new());
+    let mut err = new_err();
+    let client = ClientGuard(unsafe {
+        qortoo_local_connectivity_set_realtime(connectivity.0, false);
+        qortoo_client_new(
+            collection.as_ptr(),
+            alias.as_ptr(),
+            connectivity.0,
+            &mut err,
+        )
+    });
+    assert_ok(&mut err, "open client with manual sync");
+    client
 }
 
 /// A unique, non-zero userdata value. Non-zero because `0` means "no userdata" at the

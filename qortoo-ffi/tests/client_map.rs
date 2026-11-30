@@ -4,15 +4,15 @@ use std::ptr;
 
 use qortoo::{DataType, DatatypeState};
 use qortoo_ffi::{
-    QORTOO_ERR_INVALID_ARGUMENT, QortooMap, QortooOwnedBytes, qortoo_client_new,
-    qortoo_datatype_get_state, qortoo_datatype_get_type, qortoo_local_connectivity_new,
-    qortoo_local_connectivity_set_realtime, qortoo_map_as_datatype, qortoo_map_create,
-    qortoo_map_free, qortoo_map_get_raw, qortoo_map_len, qortoo_map_put_raw, qortoo_map_remove_raw,
+    QORTOO_ERR_INVALID_ARGUMENT, QortooMap, QortooOwnedBytes, qortoo_datatype_get_state,
+    qortoo_datatype_get_type, qortoo_map_as_datatype, qortoo_map_create, qortoo_map_free,
+    qortoo_map_get_raw, qortoo_map_len, qortoo_map_put_raw, qortoo_map_remove_raw,
     qortoo_map_subscribe, qortoo_map_subscribe_or_create, qortoo_map_transaction,
     qortoo_map_transaction_with_context, qortoo_owned_bytes_free,
 };
 use support::{
-    ClientGuard, ConnGuard, assert_err, assert_ok, new_err, take_code_and_message, unique_cstring,
+    ClientGuard, assert_err, assert_ok, new_err, new_manual_sync_client, take_code_and_message,
+    unique_cstring,
 };
 
 struct MapGuard(*mut QortooMap);
@@ -21,24 +21,6 @@ impl Drop for MapGuard {
     fn drop(&mut self) {
         unsafe { qortoo_map_free(self.0) };
     }
-}
-
-fn new_client() -> ClientGuard {
-    let mut err = new_err();
-    let collection = unique_cstring("map");
-    let alias = unique_cstring("client");
-    let connectivity = ConnGuard(qortoo_local_connectivity_new());
-    unsafe { qortoo_local_connectivity_set_realtime(connectivity.0, false) };
-    let client = ClientGuard(unsafe {
-        qortoo_client_new(
-            collection.as_ptr(),
-            alias.as_ptr(),
-            connectivity.0,
-            &mut err,
-        )
-    });
-    assert_ok(&mut err, "open client");
-    client
 }
 
 fn create_map(client: &ClientGuard) -> MapGuard {
@@ -59,7 +41,7 @@ fn empty_out() -> QortooOwnedBytes {
 
 #[test]
 fn can_preserve_map_entry_keys_and_distinguish_absence_from_json_null() {
-    let client = new_client();
+    let client = new_manual_sync_client();
     let map = create_map(&client);
     let map_handle = map.0;
     let mut err = new_err();
@@ -140,7 +122,7 @@ fn can_preserve_map_entry_keys_and_distinguish_absence_from_json_null() {
 
 #[test]
 fn can_project_map_subscription_handles_to_the_shared_datatype() {
-    let client = new_client();
+    let client = new_manual_sync_client();
     let mut err = new_err();
     let subscribed = MapGuard(unsafe {
         qortoo_map_subscribe(
@@ -204,7 +186,7 @@ extern "C" fn write_map_entry(tx: *mut QortooMap, userdata: usize) -> i32 {
 
 #[test]
 fn can_marshal_map_transaction_handles_and_callback_status() {
-    let client = new_client();
+    let client = new_manual_sync_client();
     let map = create_map(&client);
     let tag = c"map-transaction";
     let mut err = new_err();
