@@ -412,6 +412,41 @@ mod tests_push_handlers {
     }
 
     #[test]
+    fn can_preserve_an_approved_tombstone_when_a_pull_fails() {
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::Map),
+            DatatypeState::Subscribed,
+            Default::default(),
+        );
+        let writer = Cuid::new();
+        let mut deletion = response(&mutable, CheckPoint::new(1, 0));
+        deletion.transactions.push(remote_tx(
+            &writer,
+            1,
+            5,
+            Operation::new_map_remove("k".into()),
+        ));
+        assert_eq!(deletion.sseq_gc_safe, 0);
+        PullHandler::new(&deletion, &mut mutable, 0, false)
+            .apply()
+            .unwrap();
+
+        let retained = mutable.crdt.as_map().unwrap().fork_for_batch();
+        assert_eq!(retained.tombstone_sseq("k"), Some(1));
+
+        let mut failed = response(&mutable, CheckPoint::new(1, 0));
+        failed.sseq_gc_safe = 1;
+        failed.error =
+            Some(crate::errors::push_pull::PushPullError::ServerInternalError("retry".into()));
+        assert!(
+            PullHandler::new(&failed, &mut mutable, 0, false)
+                .apply()
+                .is_err()
+        );
+        assert_eq!(mutable.crdt.as_map().unwrap(), &retained);
+    }
+
+    #[test]
     fn can_keep_a_tombstone_until_older_writes_on_later_pages_have_been_applied() {
         let mut mutable = MutableDatatype::new(
             new_attribute!(DataType::Map),
@@ -461,6 +496,12 @@ mod tests_push_handlers {
         assert!(!map.contains_key("k"));
         assert_eq!(map.tombstone_sseq("k"), None);
         assert_eq!(map.tombstone_sseq("keep"), Some(2));
+
+        let after_collection = map.fork_for_batch();
+        PullHandler::new(&last, &mut mutable, 0, false)
+            .apply()
+            .unwrap();
+        assert_eq!(mutable.crdt.as_map().unwrap(), &after_collection);
     }
 
     #[test]
@@ -547,6 +588,7 @@ mod tests_push_handlers {
             let mut pack = response(&mutable, CheckPoint::new(4, 1));
             pack.duid = new_duid.clone();
             pack.snapshot_transaction = Some(Arc::new(invalid));
+            pack.sseq_gc_safe = 1;
             assert!(
                 PullHandler::new(&pack, &mut mutable, 1, false)
                     .apply()
