@@ -16,8 +16,7 @@ use crate::{
 /// exactly once with `qortoo_owned_bytes_free`.
 ///
 /// `{data: null, len: 0}` is the "no buffer" sentinel that an output parameter holds
-/// until the call succeeds; freeing it is a no-op. A successful call replaces it with a
-/// non-empty buffer.
+/// until a call produces a buffer. Freeing the sentinel is a no-op.
 #[repr(C)]
 pub struct QortooOwnedBytes {
     /// Start of the buffer, or null for the empty sentinel.
@@ -53,6 +52,64 @@ pub unsafe extern "C" fn qortoo_owned_bytes_free(value: QortooOwnedBytes) {
     }
     let slice = ptr::slice_from_raw_parts_mut(value.data, value.len);
     drop(unsafe { Box::from_raw(slice) });
+}
+
+/// Initializes an owned-bytes out-parameter to the `{NULL, 0}` sentinel, if non-null.
+pub(crate) unsafe fn init_owned_out(out: *mut QortooOwnedBytes) {
+    if !out.is_null() {
+        unsafe { out.write(QortooOwnedBytes::EMPTY) };
+    }
+}
+
+/// Null-checks an owned-bytes out-parameter.
+pub(crate) unsafe fn require_owned_out<'a>(
+    out: *mut QortooOwnedBytes,
+    name: &str,
+    err_out: *mut QortooError,
+) -> Option<&'a mut QortooOwnedBytes> {
+    match unsafe { out.as_mut() } {
+        Some(out) => Some(out),
+        None => {
+            unsafe {
+                set_err(
+                    err_out,
+                    QORTOO_ERR_INVALID_ARGUMENT,
+                    &msg::null_argument(name),
+                )
+            };
+            None
+        }
+    }
+}
+
+/// Borrows bytes from a caller-provided buffer for the duration of the call.
+pub(crate) unsafe fn bytes_arg<'a>(
+    data: *const u8,
+    len: usize,
+    name: &str,
+    err_out: *mut QortooError,
+) -> Option<&'a [u8]> {
+    if data.is_null() {
+        unsafe {
+            set_err(
+                err_out,
+                QORTOO_ERR_INVALID_ARGUMENT,
+                &msg::null_argument(name),
+            )
+        };
+        return None;
+    }
+    if len > isize::MAX as usize {
+        unsafe {
+            set_err(
+                err_out,
+                QORTOO_ERR_INVALID_ARGUMENT,
+                &msg::invalid_byte_length(name),
+            )
+        };
+        return None;
+    }
+    Some(unsafe { std::slice::from_raw_parts(data, len) })
 }
 
 pub(crate) unsafe fn cstr_arg(

@@ -12,9 +12,10 @@ use qortoo::{BoxedError, ClientError, DatatypeBuilder, DatatypeError, DatatypeSe
 use crate::{
     client::QortooClient,
     datatype::{self, BuildMode, DatatypeHandle, QortooDatatype, QortooDatatypeOptions},
-    error::{QORTOO_ERR_INVALID_ARGUMENT, QortooError, clear_err, set_err},
-    messages::ffi as msg,
-    util::{QortooOwnedBytes, ffi_guard, into_owned_bytes},
+    error::{QortooError, clear_err, set_err},
+    util::{
+        QortooOwnedBytes, bytes_arg, ffi_guard, init_owned_out, into_owned_bytes, require_owned_out,
+    },
 };
 
 /// Opaque handle to a `qortoo::Variable`. Cheap to clone on the Rust side; every handle
@@ -157,7 +158,7 @@ pub unsafe extern "C" fn qortoo_variable_set_raw(
             else {
                 return;
             };
-            let Some(json) = json_bytes_arg(data, len, err_out) else {
+            let Some(json) = bytes_arg(data, len, "data", err_out) else {
                 return;
             };
             match inner.set_raw(json) {
@@ -192,47 +193,6 @@ pub unsafe extern "C" fn qortoo_variable_get_raw(
             *value_out = into_owned_bytes(inner.get_raw());
         })
     }
-}
-
-/// Initializes an owned-bytes out-parameter to the `{NULL, 0}` sentinel, if non-null.
-unsafe fn init_owned_out(out: *mut QortooOwnedBytes) {
-    if !out.is_null() {
-        unsafe { out.write(QortooOwnedBytes::EMPTY) };
-    }
-}
-
-/// Null-checks an owned-bytes out-parameter.
-unsafe fn require_owned_out<'a>(
-    out: *mut QortooOwnedBytes,
-    name: &str,
-    err_out: *mut QortooError,
-) -> Option<&'a mut QortooOwnedBytes> {
-    match unsafe { out.as_mut() } {
-        Some(out) => Some(out),
-        None => {
-            unsafe {
-                set_err(
-                    err_out,
-                    QORTOO_ERR_INVALID_ARGUMENT,
-                    &msg::null_argument(name),
-                )
-            };
-            None
-        }
-    }
-}
-
-/// Reads the caller's JSON bytes, rejecting a null `data` pointer.
-unsafe fn json_bytes_arg<'a>(
-    data: *const u8,
-    len: usize,
-    err_out: *mut QortooError,
-) -> Option<&'a [u8]> {
-    if data.is_null() {
-        unsafe { set_err(err_out, QORTOO_ERR_INVALID_ARGUMENT, msg::NULL_DATA) };
-        return None;
-    }
-    Some(unsafe { std::slice::from_raw_parts(data, len) })
 }
 
 // ---------------------------------------------------------------------------

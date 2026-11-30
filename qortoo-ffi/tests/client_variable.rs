@@ -93,7 +93,7 @@ fn create_variable(client: &ClientGuard, key_prefix: &str) -> VariableGuard {
 
 #[test]
 fn can_construct_variables_with_the_expected_initial_state_per_mode() {
-    let client = new_client();
+    let client = new_manual_sync_client();
     let mut err = new_err();
 
     let created = unsafe {
@@ -456,7 +456,7 @@ fn can_reject_null_arguments_on_the_raw_entry_points() {
 
 #[test]
 fn can_leave_previous_out_untouched_when_a_set_is_not_writable() {
-    let client = new_client();
+    let client = new_manual_sync_client();
     let mut err = new_err();
     let subscribing = unsafe {
         qortoo_variable_subscribe(
