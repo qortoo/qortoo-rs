@@ -106,7 +106,7 @@ readonly client is refused as `NotWritable` before anything is applied; the same
 reported by the server arrives as a routed error and disables the datatype.
 
 Snapshot errors identify the operation in `DatatypeError` and preserve the cause in
-`SnapshotErrorReason`. Internal codecs return the reason; `Crdt::serialize` and
+`SnapshotErrorReason`. Internal codecs return the reason. `Crdt::serialize` and
 `Crdt::deserialize` attach encoding or decoding context. Decoding validates a complete
 candidate before replacing the current state.
 
@@ -114,7 +114,7 @@ candidate before replacing the current state.
 |--------|---------|
 | `Invalid` | Source state, snapshot data, or codec input is invalid |
 | `Unsupported` | Revision, format, dictionary, or required build capability is unsupported |
-| `LimitExceeded` | Input bytes, raw bytes, Map entries, or Zstd window exceed policy |
+| `LimitExceeded` | Frame bytes, raw bytes, or the Zstd window exceed policy |
 | `ResourceExhausted` | A fallible buffer reservation or native allocation failed |
 
 Diagnostics use fixed catalog messages rather than payload contents or native error text,

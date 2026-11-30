@@ -12,10 +12,9 @@ use crate::errors::messages::{
 /// via `into_error()`.
 #[derive(Debug, Error)]
 pub(crate) enum InternalReason {
-    /// A server snapshot could not be deserialized into the CRDT.
+    /// An internal value could not be deserialized.
     ///
-    /// Route: `apply_snapshot_transaction()` → `pull_handler::apply_subscribe_response()`
-    /// → `mapping()` → `RecoveryAction::Disable`.
+    /// When this occurs while decoding a snapshot, the codec reports an invalid payload.
     #[error("{prefix}{0}", prefix = snapshot_msg::DESERIALIZE_PREFIX)]
     Deserialize(String),
     /// A CRDT operation failed to execute.

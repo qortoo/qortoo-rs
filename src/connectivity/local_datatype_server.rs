@@ -8,7 +8,7 @@ use crossbeam_channel::Sender;
 use tracing::{instrument, trace};
 
 use crate::{
-    DataType, DatatypeError, DatatypeState, SnapshotDecodeLimits, SnapshotErrorReason,
+    DataType, DatatypeError, DatatypeState, SnapshotErrorReason, SnapshotLimits,
     connectivity::local_collection_config::LocalCollectionConfig,
     datatypes::{Crdt, common::Attribute, event_loop::Event, wired::WiredDatatype},
     errors::{connectivity::ConnectivityError, messages::sync as msg, push_pull::PushPullError},
@@ -180,13 +180,13 @@ impl SyncedState {
     }
 
     fn get_subscribe_snapshot(&self) -> Result<Transaction, PushPullError> {
-        let mut limits = SnapshotDecodeLimits::default();
-        limits.max_input_bytes = limits
-            .max_input_bytes
+        let mut limits = SnapshotLimits::default();
+        limits.max_frame_bytes = limits
+            .max_frame_bytes
             .min(self.config.info.max_snapshot_bytes);
         let bytes = self
             .crdt
-            .serialize_with_limits(self.config.options.snapshot_write_options, limits)
+            .serialize(self.config.options.snapshot_write_options, limits)
             .map_err(|error| match error {
                 DatatypeError::SnapshotEncode(SnapshotErrorReason::LimitExceeded) => {
                     PushPullError::SnapshotUnavailable(msg::SNAPSHOT_SIZE_LIMIT.into())

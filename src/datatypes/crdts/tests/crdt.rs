@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tracing::instrument;
 
 use crate::{
-    DataType, DatatypeError, SnapshotErrorReason,
+    DataType, DatatypeError, SnapshotErrorReason, SnapshotLimits,
     datatypes::{
         common::ReturnType,
         crdts::{Crdt, counter_crdt::CounterCrdt},
@@ -27,7 +27,9 @@ fn can_report_unsupported_operations_with_a_shared_message() {
         operation.set_lamport(1);
         let context = OperationContext::try_new(&operation, &cuid, None).unwrap();
         let mut crdt = Crdt::new(datatype);
-        let before = crdt.serialize(snapshot_write_options()).unwrap();
+        let before = crdt
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
         for error in [
             crdt.execute_local_operation(&context).unwrap_err(),
             crdt.execute_remote_operation(&context).unwrap_err(),
@@ -37,7 +39,11 @@ fn can_report_unsupported_operations_with_a_shared_message() {
                 "[E202] internal error: execute operation: operation is not supported by this datatype"
             );
         }
-        assert_eq!(crdt.serialize(snapshot_write_options()).unwrap(), before);
+        assert_eq!(
+            crdt.serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
+            before
+        );
     }
 }
 
@@ -76,15 +82,19 @@ fn can_serialize_and_deserialize() {
     let crdt1 = Crdt::Counter(counter);
 
     let mut crdt2 = Crdt::new(DataType::Counter);
-    let serialized = crdt1.serialize(snapshot_write_options()).unwrap();
-    crdt2.deserialize(&serialized, Default::default()).unwrap();
+    let serialized = crdt1
+        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    crdt2
+        .deserialize(&serialized, Default::default(), None)
+        .unwrap();
 
     let c = crdt2.as_counter().expect("expected a counter crdt");
     assert_eq!(c.value(), 100);
 
     // Invalid input returns Err; counter value must not change.
     assert!(matches!(
-        crdt2.deserialize("{}".as_bytes(), Default::default()),
+        crdt2.deserialize("{}".as_bytes(), Default::default(), None),
         Err(DatatypeError::SnapshotDecode(SnapshotErrorReason::Invalid))
     ));
     let c = crdt2.as_counter().expect("expected a counter crdt");
@@ -149,28 +159,38 @@ fn can_dispatch_remote_variable_execution_and_snapshot_round_trip() {
         format!("(size:{}, timestamp:{})", value.len(), context.timestamp())
     );
     assert!(!display.contains("qortoo"));
-    let serialized = source.serialize(snapshot_write_options()).unwrap();
+    let serialized = source
+        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
     let mut restored = Crdt::new(DataType::Variable);
     restored
-        .deserialize(&serialized, Default::default())
+        .deserialize(&serialized, Default::default(), None)
         .unwrap();
 
     assert_eq!(
-        restored.serialize(snapshot_write_options()).unwrap(),
+        restored
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap(),
         serialized
     );
     let variable = restored.as_variable().expect("expected a variable crdt");
     assert_eq!(variable.value(), value);
     assert_eq!(variable.timestamp(), context.timestamp());
 
-    let before_invalid_snapshot = restored.serialize(snapshot_write_options()).unwrap();
-    let error = restored.deserialize(&[1], Default::default()).unwrap_err();
+    let before_invalid_snapshot = restored
+        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    let error = restored
+        .deserialize(&[1], Default::default(), None)
+        .unwrap_err();
     assert!(matches!(
         error,
         DatatypeError::SnapshotDecode(SnapshotErrorReason::Invalid)
     ));
     assert_eq!(
-        restored.serialize(snapshot_write_options()).unwrap(),
+        restored
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap(),
         before_invalid_snapshot
     );
 }
@@ -202,24 +222,27 @@ fn can_distinguish_snapshot_encoding_from_decoding_failures() {
 
     let invalid = Crdt::Variable(VariableCrdt::new(b"{", &Timestamp::initial()));
     assert!(matches!(
-        invalid.serialize(snapshot_write_options()),
+        invalid.serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED),
         Err(DatatypeError::SnapshotEncode(SnapshotErrorReason::Invalid))
     ));
 
     for datatype in [DataType::Counter, DataType::Variable, DataType::Map] {
         let mut crdt = Crdt::new(datatype);
-        let before = crdt.serialize(snapshot_write_options()).unwrap();
+        let before = crdt
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
         assert!(matches!(
-            crdt.deserialize(b"", Default::default()),
+            crdt.deserialize(b"", Default::default(), None),
             Err(DatatypeError::SnapshotDecode(SnapshotErrorReason::Invalid))
         ));
         assert!(matches!(
             crdt.deserialize(
                 &before,
-                crate::SnapshotDecodeLimits {
-                    max_input_bytes: 0,
+                crate::SnapshotLimits {
+                    max_frame_bytes: 0,
                     ..Default::default()
-                }
+                },
+                None,
             ),
             Err(DatatypeError::SnapshotDecode(
                 SnapshotErrorReason::LimitExceeded
@@ -228,11 +251,15 @@ fn can_distinguish_snapshot_encoding_from_decoding_failures() {
         let mut unsupported = before.to_vec();
         unsupported[4] = 255;
         assert!(matches!(
-            crdt.deserialize(&unsupported, Default::default()),
+            crdt.deserialize(&unsupported, Default::default(), None),
             Err(DatatypeError::SnapshotDecode(
                 SnapshotErrorReason::Unsupported
             ))
         ));
-        assert_eq!(crdt.serialize(snapshot_write_options()).unwrap(), before);
+        assert_eq!(
+            crdt.serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
+            before
+        );
     }
 }

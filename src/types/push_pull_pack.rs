@@ -84,6 +84,7 @@ impl PushPullPack {
             || self.cuid != attr.client_common.cuid
             || self.key != attr.key
             || self.r#type != attr.r#type
+            || (bootstrap && self.duid.is_nil())
             || (!bootstrap && self.duid != attr.get_duid())
         {
             return Err(PushPullError::ProtocolViolation(

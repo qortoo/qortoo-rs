@@ -1,5 +1,5 @@
 use crate::{
-    DatatypeError,
+    DatatypeError, SnapshotLimits,
     datatypes::{
         common::ReturnType,
         crdts::{
@@ -257,8 +257,10 @@ fn can_reject_non_variable_operations() {
 fn can_round_trip_an_initial_null_variable_snapshot() {
     let variable = VariableCrdt::default();
 
-    let serialized = variable.encode_snapshot(snapshot_write_options()).unwrap();
-    let decoded = VariableCrdt::decode_snapshot(&serialized, Default::default()).unwrap();
+    let serialized = variable
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    let decoded = VariableCrdt::decode_snapshot(&serialized, Default::default(), None).unwrap();
 
     assert_eq!(&serialized[..4], b"QTSN");
     assert_eq!(decoded, variable);
@@ -275,8 +277,10 @@ fn can_round_trip_a_variable_snapshot_with_its_winning_timestamp() {
     ] {
         apply_set(&mut variable, value, &timestamp).unwrap();
 
-        let serialized = variable.encode_snapshot(snapshot_write_options()).unwrap();
-        let decoded = VariableCrdt::decode_snapshot(&serialized, Default::default()).unwrap();
+        let serialized = variable
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
+        let decoded = VariableCrdt::decode_snapshot(&serialized, Default::default(), None).unwrap();
 
         assert_eq!(decoded.value(), value);
         assert_eq!(decoded, variable);
@@ -289,8 +293,10 @@ fn can_preserve_the_real_timestamp_of_an_explicit_null_set() {
     let explicit_timestamp = timestamp(7, "0000000000000001");
     let mut source = VariableCrdt::default();
     apply_set(&mut source, b"null", &explicit_timestamp).unwrap();
-    let serialized = source.encode_snapshot(snapshot_write_options()).unwrap();
-    let variable = VariableCrdt::decode_snapshot(&serialized, Default::default()).unwrap();
+    let serialized = source
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    let variable = VariableCrdt::decode_snapshot(&serialized, Default::default(), None).unwrap();
 
     assert_eq!(variable.value(), b"null");
     assert_eq!(variable.timestamp(), &explicit_timestamp);
@@ -300,9 +306,9 @@ fn can_preserve_the_real_timestamp_of_an_explicit_null_set() {
 #[test]
 fn can_reject_truncated_variable_snapshots() {
     let bytes = VariableCrdt::default()
-        .encode_snapshot(snapshot_write_options())
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     for end in 0..bytes.len() {
-        assert!(VariableCrdt::decode_snapshot(&bytes[..end], Default::default()).is_err());
+        assert!(VariableCrdt::decode_snapshot(&bytes[..end], Default::default(), None).is_err());
     }
 }

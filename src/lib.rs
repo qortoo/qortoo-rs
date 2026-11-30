@@ -97,9 +97,7 @@ pub use crate::{
     types::{
         common::IntoString,
         datatype::{DataType, DatatypeState},
-        snapshot::{
-            SnapshotCodecKind, SnapshotCompression, SnapshotDecodeLimits, SnapshotWriteOptions,
-        },
+        snapshot::{SnapshotCodecKind, SnapshotCompression, SnapshotLimits, SnapshotWriteOptions},
     },
 };
 #[cfg(any(feature = "observability-trace", feature = "observability-metrics"))]

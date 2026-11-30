@@ -428,7 +428,7 @@ mod tests_transactional {
     use tracing_opentelemetry::OpenTelemetrySpanExt;
 
     use crate::{
-        Client, DataType, Datatype, DatatypeError, DatatypeState,
+        Client, DataType, Datatype, DatatypeError, DatatypeState, SnapshotLimits,
         clients::common::ClientCommon,
         datatypes::{
             common::{Attribute, ReturnType, new_attribute},
@@ -536,7 +536,10 @@ mod tests_transactional {
                     let mutable = datatype.core.mutable.read();
                     (
                         mutable.op_id.clone(),
-                        mutable.crdt.serialize(snapshot_write_options()).unwrap(),
+                        mutable
+                            .crdt
+                            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                            .unwrap(),
                     )
                 };
                 let result = typed_map_write(
@@ -550,7 +553,10 @@ mod tests_transactional {
                     let mutable = datatype.core.mutable.read();
                     assert_eq!(mutable.op_id, id);
                     assert_eq!(
-                        mutable.crdt.serialize(snapshot_write_options()).unwrap(),
+                        mutable
+                            .crdt
+                            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                            .unwrap(),
                         snapshot
                     );
                 }
@@ -612,7 +618,10 @@ mod tests_transactional {
         let (snapshot, id, buffer_size, option) = {
             let mut mutable = datatype.core.mutable.write();
             let baseline = (
-                mutable.crdt.serialize(snapshot_write_options()).unwrap(),
+                mutable
+                    .crdt
+                    .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                    .unwrap(),
                 mutable.op_id.clone(),
                 mutable.push_buffer.mem_size,
                 mutable.push_buffer.option.clone(),
@@ -642,7 +651,10 @@ mod tests_transactional {
         {
             let mut mutable = datatype.core.mutable.write();
             assert_eq!(
-                mutable.crdt.serialize(snapshot_write_options()).unwrap(),
+                mutable
+                    .crdt
+                    .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                    .unwrap(),
                 snapshot
             );
             assert_eq!(mutable.op_id, id);

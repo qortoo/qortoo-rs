@@ -6,7 +6,7 @@ use crate::{
     DatatypeError, DatatypeHandler, DatatypeState, ServerRejectReason,
     datatypes::{
         common::{Attribute, ReturnType},
-        crdts::{Crdt, LocalOperationOutcome},
+        crdts::{Crdt, LocalOperationOutcome, SnapshotHead},
         effects::{DatatypeEffect, DatatypeEffectBatch},
         handler::HandlersManager,
         push_buffer::{MemoryPushBuffer, PushBuffer},
@@ -80,8 +80,12 @@ impl MutableDatatype {
         self.set_state(DatatypeState::Disabled);
     }
 
-    /// Reclaims acknowledged writes and records the GC boundary once the buffer is empty.
-    pub(super) fn finish_pull(&mut self, local_sseqs: impl Iterator<Item = u64>) {
+    /// Reclaims acknowledged writes, updates GC progress, and applies the response state.
+    pub(super) fn finish_pull(
+        &mut self,
+        local_sseqs: impl Iterator<Item = u64>,
+        response_state: DatatypeState,
+    ) {
         let acknowledged = self.push_buffer.deque(self.checkpoint.cseq);
         // A validated history page supplies one sseq per dequeued transaction, in cseq order.
         // A snapshot supplies none: reclaim the writes without assigning tombstone sseqs.
@@ -91,26 +95,39 @@ impl MutableDatatype {
             self.sseq_gc_safe = self.checkpoint.sseq;
         }
         self.needs_snapshot = false;
+        self.set_state(response_state);
     }
 
-    pub fn apply_snapshot_transaction(&mut self, tx: &Transaction) -> Result<(), DatatypeError> {
-        if tx.operations.is_empty() {
-            return Err(DatatypeError::ServerRejected(
-                ServerRejectReason::ProtocolViolation(msg::NO_SNAPSHOT_OPERATION.to_owned()),
-            ));
+    pub(super) fn apply_snapshot_transaction(
+        &mut self,
+        tx: &Transaction,
+        checkpoint: &CheckPoint,
+    ) -> Result<(), DatatypeError> {
+        let invalid = || {
+            DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(
+                msg::INVALID_SNAPSHOT_ENVELOPE.into(),
+            ))
+        };
+        let [op] = tx.operations.as_slice() else {
+            return Err(invalid());
+        };
+        let OperationBody::Snapshot(body) = &op.body else {
+            return Err(invalid());
+        };
+        if tx.sseq != checkpoint.sseq || !tx.cuid.is_nil() || tx.cseq != 0 {
+            return Err(invalid());
         }
-        let snap_op = &tx.operations[0];
-        if let OperationBody::Snapshot(body) = &snap_op.body {
-            self.crdt
-                .deserialize(&body.data, self.attr.client_common.snapshot_decode_limits)?;
-            self.op_id.cseq = 0;
-            self.op_id.lamport = snap_op.lamport;
-            self.reset();
-        } else {
-            return Err(DatatypeError::ServerRejected(
-                ServerRejectReason::ProtocolViolation(msg::NO_SNAPSHOT_OPERATION.to_owned()),
-            ));
-        }
+        self.crdt.deserialize(
+            &body.data,
+            self.attr.client_common.snapshot_decode_limits,
+            Some(SnapshotHead {
+                sseq: tx.sseq,
+                lamport: op.lamport,
+            }),
+        )?;
+        self.op_id.cseq = checkpoint.cseq;
+        self.op_id.lamport = op.lamport;
+        self.reset();
         Ok(())
     }
 
@@ -291,7 +308,7 @@ mod tests_mutable_datatype {
 
     use super::MutableDatatype;
     use crate::{
-        DataType, DatatypeError, DatatypeState, SnapshotErrorReason,
+        DataType, DatatypeError, DatatypeState, SnapshotErrorReason, SnapshotLimits,
         datatypes::{common::new_attribute, transactional::TransactionalDatatype},
         operations::{Operation, transaction::Transaction},
         types::uid::Cuid,
@@ -336,14 +353,20 @@ mod tests_mutable_datatype {
             .execute_local_operation(Operation::new_map_remove("key".into()))
             .unwrap();
         mutable.end_transaction(None, true).unwrap();
-        let tombstone = mutable.crdt.serialize(snapshot_write_options()).unwrap();
+        let tombstone = mutable
+            .crdt
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
         let id = mutable.op_id.clone();
         mutable
             .execute_local_operation(Operation::new_map_remove("key".into()))
             .unwrap();
         assert_eq!(mutable.op_id, id);
         assert_eq!(
-            mutable.crdt.serialize(snapshot_write_options()).unwrap(),
+            mutable
+                .crdt
+                .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
             tombstone
         );
         assert!(!mutable.end_transaction(None, true).unwrap());
@@ -362,7 +385,10 @@ mod tests_mutable_datatype {
                 Box::from(b"1".as_slice()),
             ))
             .unwrap();
-        let snapshot = mutable.crdt.serialize(snapshot_write_options()).unwrap();
+        let snapshot = mutable
+            .crdt
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
         let pending = mutable.tx_record.pending.clone();
         let id = mutable.op_id.clone();
         assert!(
@@ -371,7 +397,10 @@ mod tests_mutable_datatype {
                 .is_err()
         );
         assert_eq!(
-            mutable.crdt.serialize(snapshot_write_options()).unwrap(),
+            mutable
+                .crdt
+                .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
             snapshot
         );
         assert_eq!(mutable.op_id, id);
@@ -585,7 +614,9 @@ mod tests_mutable_datatype {
         let mut operation = Operation::new_snapshot(Box::from(b"invalid".as_slice()));
         operation.set_lamport(99);
         snapshot.push_operation(operation);
-        let error = mutable.apply_snapshot_transaction(&snapshot).unwrap_err();
+        let error = mutable
+            .apply_snapshot_transaction(&snapshot, &previous_checkpoint)
+            .unwrap_err();
         assert!(matches!(
             &error,
             DatatypeError::SnapshotDecode(SnapshotErrorReason::Invalid)

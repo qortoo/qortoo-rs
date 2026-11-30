@@ -4,7 +4,7 @@ use parking_lot::RwLock;
 
 use crate::{
     CollectionInfo, DataType, DatatypeBuilder, DatatypeError, DatatypeHandler, DatatypeState,
-    IntoString, SnapshotDecodeLimits,
+    IntoString, SnapshotLimits,
     clients::{common::ClientCommon, datatype_manager::DatatypeManager},
     connectivity::{Connectivity, null_connectivity::NullConnectivity},
     datatypes::{datatype_set::DatatypeSet, option::DatatypeOption},
@@ -29,7 +29,7 @@ pub struct ClientBuilder {
     collection: String,
     alias: String,
     connectivity: Arc<dyn Connectivity>,
-    snapshot_decode_limits: SnapshotDecodeLimits,
+    snapshot_decode_limits: SnapshotLimits,
 }
 
 impl ClientBuilder {
@@ -81,9 +81,9 @@ impl ClientBuilder {
         Ok(client)
     }
 
-    /// Sets inclusive snapshot input, raw payload, and Map entry limits for this client.
-    /// Limits do not bound peak heap usage; zero rejects positive sizes in that dimension.
-    pub fn with_snapshot_decode_limits(mut self, limits: SnapshotDecodeLimits) -> Self {
+    /// Sets inclusive snapshot frame and raw payload byte limits for this client.
+    /// Decoding can use additional heap memory. Zero rejects positive sizes in that dimension.
+    pub fn with_snapshot_decode_limits(mut self, limits: SnapshotLimits) -> Self {
         self.snapshot_decode_limits = limits;
         self
     }

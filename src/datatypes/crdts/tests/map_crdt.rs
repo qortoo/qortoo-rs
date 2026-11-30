@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    DatatypeError, SnapshotErrorReason,
+    DatatypeError, SnapshotErrorReason, SnapshotLimits,
     datatypes::{
         common::ReturnType,
         crdts::{
@@ -114,8 +114,11 @@ fn can_put_remove_and_snapshot_an_empty_key_locally_and_remotely() {
         assert_eq!(local_map.shared_value("").as_deref(), value);
         assert_eq!(
             MapCrdt::decode_snapshot(
-                &local_map.encode_snapshot(snapshot_write_options()).unwrap(),
-                Default::default()
+                &local_map
+                    .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                    .unwrap(),
+                Default::default(),
+                None,
             )
             .unwrap(),
             local_map
@@ -196,8 +199,11 @@ fn can_converge_under_every_delivery_order_and_duplicate_replay() {
         }
         assert_eq!(map, expected, "{order:?}");
         assert_eq!(
-            map.encode_snapshot(snapshot_write_options()).unwrap(),
-            expected.encode_snapshot(snapshot_write_options()).unwrap()
+            map.encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
+            expected
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap()
         );
         count += 1;
     });
@@ -366,12 +372,15 @@ fn can_fork_shared_roots_and_isolate_payloads_metadata_and_rollback() {
 }
 
 #[test]
-fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
+fn can_encode_exact_delete_sequences_without_trusting_standalone_bytes() {
     let empty = MapCrdt::default();
     assert_eq!(
         MapCrdt::decode_snapshot(
-            &empty.encode_snapshot(snapshot_write_options()).unwrap(),
-            Default::default()
+            &empty
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
+            Default::default(),
+            None,
         )
         .unwrap(),
         empty
@@ -382,13 +391,15 @@ fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
     local(&mut map, "한 글/키\0", Some(b"9007199254740993"), 3);
     local(&mut map, "", Some(b"false"), 4);
     remote(&mut map, &operation("gone", None, 4), "0000000000000000").unwrap();
-    let bytes = map.encode_snapshot(snapshot_write_options()).unwrap();
+    let bytes = map
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
     map.entries.get_mut("gone").unwrap().tombstone_sseq = Some(99);
-    assert_eq!(
-        map.encode_snapshot(snapshot_write_options()).unwrap(),
-        bytes
-    );
-    let decoded = MapCrdt::decode_snapshot(&bytes, Default::default()).unwrap();
+    let approved = map
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    assert_ne!(approved, bytes);
+    let decoded = MapCrdt::decode_snapshot(&approved, Default::default(), None).unwrap();
     let recounted: u64 = decoded
         .entries
         .iter()
@@ -398,7 +409,7 @@ fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
         .sum();
     assert_eq!(map.logical_state_bytes(), recounted);
     assert_eq!(decoded.logical_state_bytes(), recounted);
-    assert_eq!(decoded.entries.get("gone").unwrap().tombstone_sseq, None);
+    assert_eq!(decoded.tombstone_sseq("gone"), Some(99));
     assert_eq!(
         (
             decoded.len(),
@@ -408,8 +419,10 @@ fn can_round_trip_deterministic_snapshots_without_serializing_approvals() {
         (4, 1, 46)
     );
     assert_eq!(
-        decoded.encode_snapshot(snapshot_write_options()).unwrap(),
-        bytes
+        decoded
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap(),
+        approved
     );
     assert_eq!(decoded.shared_value("z"), map.shared_value("z"));
     let mut restored = decoded;
@@ -435,10 +448,14 @@ fn can_reject_malformed_snapshots_without_replacing_the_crdt() {
     let op = operation("kept", Some(b"true"), 1);
     crdt.execute_local_operation(&OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap())
         .unwrap();
-    let before = crdt.serialize(snapshot_write_options()).unwrap();
+    let before = crdt
+        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
     let mut source = MapCrdt::default();
     local(&mut source, "a", Some(b"null"), 1);
-    let valid = source.encode_snapshot(snapshot_write_options()).unwrap();
+    let valid = source
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
     let mut cases = (0..valid.len())
         .map(|end| valid[..end].to_vec())
         .collect::<Vec<_>>();
@@ -448,14 +465,18 @@ fn can_reject_malformed_snapshots_without_replacing_the_crdt() {
     for (index, bytes) in cases.iter().enumerate() {
         assert!(
             matches!(
-                crdt.deserialize(bytes, Default::default()),
+                crdt.deserialize(bytes, Default::default(), None),
                 Err(DatatypeError::SnapshotDecode(SnapshotErrorReason::Invalid))
             ),
             "case {index}"
         );
-        assert_eq!(crdt.serialize(snapshot_write_options()).unwrap(), before);
+        assert_eq!(
+            crdt.serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .unwrap(),
+            before
+        );
     }
-    crdt.deserialize(&valid, Default::default()).unwrap();
+    crdt.deserialize(&valid, Default::default(), None).unwrap();
     assert_eq!(
         crdt.as_map().unwrap().shared_value("a").as_deref(),
         Some(b"null".as_slice())

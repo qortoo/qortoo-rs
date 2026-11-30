@@ -1,9 +1,9 @@
 use super::{
-    SnapshotCodec, WINDOW_LOG,
+    SnapshotCodec, SnapshotHead, WINDOW_LOG,
     wire::{decode_frame, decode_payload, encode_payload},
 };
 use crate::{
-    SnapshotCodecKind, SnapshotDecodeLimits, SnapshotErrorReason,
+    SnapshotCodecKind, SnapshotErrorReason, SnapshotLimits,
     datatypes::crdts::variable_crdt::VariableCrdt,
     types::{timestamp::Timestamp, uid::Cuid},
 };
@@ -11,11 +11,7 @@ use crate::{
 impl SnapshotCodec for VariableCrdt {
     const KIND: u8 = 2;
 
-    fn encode_raw(
-        &self,
-        codec: SnapshotCodecKind,
-        _max_map_entries: usize,
-    ) -> Result<Vec<u8>, SnapshotErrorReason> {
+    fn encode_raw(&self, codec: SnapshotCodecKind) -> Result<Vec<u8>, SnapshotErrorReason> {
         let dto = SnapshotVariable {
             lamport: self.timestamp().lamport(),
             cuid: self.timestamp().cuid().to_bytes(),
@@ -26,7 +22,8 @@ impl SnapshotCodec for VariableCrdt {
 
     fn decode_snapshot(
         bytes: &[u8],
-        limits: SnapshotDecodeLimits,
+        limits: SnapshotLimits,
+        _head: Option<SnapshotHead>,
     ) -> Result<Self, SnapshotErrorReason> {
         let (codec, raw) = decode_frame(bytes, Self::KIND, limits, WINDOW_LOG)?;
         let dto: SnapshotVariable = decode_payload!(codec, raw.as_ref())?;

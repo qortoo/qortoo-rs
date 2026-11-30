@@ -59,7 +59,7 @@ impl<'a> PullHandler<'a> {
         self.validate_success_response()?;
         self.apply_response()?;
         let local_sseqs = self.local_sseqs();
-        self.mutable.finish_pull(local_sseqs);
+        self.mutable.finish_pull(local_sseqs, self.pulled_ppp.state);
         Ok(self.continue_sync)
     }
 
@@ -71,7 +71,6 @@ impl<'a> PullHandler<'a> {
         self.mutable
             .checkpoint
             .check_with(&self.pulled_ppp.checkpoint);
-        self.mutable.set_state(self.pulled_ppp.state);
         Ok(())
     }
 
@@ -126,7 +125,6 @@ impl<'a> PullHandler<'a> {
             DatatypeState::Deleting | DatatypeState::Disabled => todo!(),
         };
         if new_state != expected {
-            self.mutable.set_state(DatatypeState::Disabled);
             return Err(
                 DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(
                     msg::illegal_response_state(new_state, self.old_state),
@@ -159,7 +157,7 @@ impl<'a> PullHandler<'a> {
         }
         if let Some(snapshot_tx) = self.pulled_ppp.snapshot_transaction.as_deref() {
             self.mutable
-                .apply_snapshot_transaction(snapshot_tx)
+                .apply_snapshot_transaction(snapshot_tx, &self.pulled_ppp.checkpoint)
                 .map_err(|e| e.mapping())?;
         }
         self.mutable.attr.set_duid(self.pulled_ppp.duid.clone());
@@ -184,7 +182,7 @@ mod tests_push_handlers {
     use tracing::{info, instrument};
 
     use crate::{
-        Client, DataType, Datatype, DatatypeState,
+        Client, DataType, Datatype, DatatypeState, SnapshotLimits,
         datatypes::{
             common::new_attribute, mutable::MutableDatatype, pull_handler::PullHandler,
             push_buffer::PushBuffer,
@@ -408,6 +406,229 @@ mod tests_push_handlers {
     }
 
     #[test]
+    fn can_retry_a_rejected_map_snapshot_without_transferring_old_approvals() {
+        use crate::utils::test_utils::snapshot_write_options;
+
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::Map),
+            DatatypeState::SubscribingOrCreating,
+            Default::default(),
+        );
+        let writer = Cuid::new();
+        for (key, lamport) in [("a", 2), ("z", 10)] {
+            mutable
+                .execute_remote_transaction(&remote_tx(
+                    &writer,
+                    1,
+                    lamport,
+                    Operation::new_map_remove(key.into()),
+                ))
+                .unwrap();
+        }
+        let put = || Operation::new_map_put("zz".into(), b"1".as_slice().into());
+        mutable.execute_local_operation(put()).unwrap();
+        mutable.end_transaction(None, true).unwrap();
+        let mut server = mutable.crdt.fork_for_batch();
+        mutable
+            .execute_local_operation(Operation::new_map_remove("zz".into()))
+            .unwrap();
+        let pending_bytes = mutable
+            .crdt
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
+        let mut server_clock = mutable.op_id.lamport;
+        let accepted = remote_tx(
+            &mutable.op_id.cuid,
+            3,
+            12,
+            Operation::new_map_remove("zz".into()),
+        );
+        server
+            .execute_remote_transaction(&accepted, &mut server_clock)
+            .unwrap();
+        let bytes = server
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
+        let later = remote_tx(&writer, 5, 12, Operation::new_map_remove("zzz".into()));
+        server
+            .execute_remote_transaction(&later, &mut server_clock)
+            .unwrap();
+        let beyond_head = server
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
+        let previous_id = mutable.op_id.clone();
+        let previous_duid = mutable.attr.get_duid();
+        let previous_map = mutable.crdt.fork_for_batch();
+        let snapshot = |sseq, clock, data| {
+            let mut tx = Transaction::new(&Cuid::new_nil(), 0);
+            tx.sseq = sseq;
+            let mut op = Operation::new_snapshot(data);
+            op.set_lamport(clock);
+            tx.push_operation(op);
+            tx
+        };
+
+        let valid = snapshot(4, 12, bytes.clone());
+        let mut extra = valid.clone();
+        extra.push_operation(Operation::new_map_remove("bad".into()));
+        let mut wrong_writer = valid.clone();
+        wrong_writer.cuid = writer;
+        let mut wrong_cseq = valid.clone();
+        wrong_cseq.cseq = 1;
+        let new_duid = Cuid::new();
+        for invalid in [
+            snapshot(4, 12, pending_bytes),
+            snapshot(4, 12, beyond_head),
+            extra,
+            wrong_writer,
+            wrong_cseq,
+            snapshot(3, 12, bytes.clone()),
+            snapshot(4, 11, bytes.clone()), // first row succeeds, final row exceeds the clock
+            snapshot(4, 12, Box::from(b"broken".as_slice())),
+        ] {
+            let mut pack = response(&mutable, CheckPoint::new(4, 1));
+            pack.duid = new_duid.clone();
+            pack.snapshot_transaction = Some(Arc::new(invalid));
+            assert!(
+                PullHandler::new(&pack, &mut mutable, 1, false)
+                    .apply()
+                    .is_err()
+            );
+            assert_eq!(mutable.crdt.as_map(), previous_map.as_map());
+            assert_eq!(mutable.attr.get_duid(), previous_duid);
+            assert_eq!(mutable.op_id, previous_id);
+            assert_eq!(mutable.checkpoint, CheckPoint::default());
+            assert_eq!(mutable.sseq_gc_safe, 0);
+            assert_eq!(mutable.push_buffer.iter().count(), 1);
+            assert!(!mutable.is_transaction_record_empty());
+        }
+
+        let mut pack = response(&mutable, CheckPoint::new(4, 1));
+        pack.duid = Cuid::new_nil();
+        pack.snapshot_transaction = Some(Arc::new(valid));
+        assert!(
+            PullHandler::new(&pack, &mut mutable, 1, false)
+                .apply()
+                .is_err()
+        );
+        pack.duid = new_duid.clone();
+        PullHandler::new(&pack, &mut mutable, 1, false)
+            .apply()
+            .unwrap();
+        assert_eq!(mutable.attr.get_duid(), new_duid);
+        assert!(mutable.push_buffer.is_empty());
+        assert!(mutable.is_transaction_record_empty());
+        assert_eq!(mutable.checkpoint, CheckPoint::new(4, 1));
+        assert_eq!(mutable.op_id.lamport, 12);
+        assert_eq!(mutable.sseq_gc_safe, 4);
+        assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("a"), Some(1));
+        assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("zz"), Some(3));
+        mutable.execute_local_operation(put()).unwrap();
+        mutable.end_transaction(None, true).unwrap();
+        assert_eq!(mutable.push_buffer.first_cseq, 2);
+        mutable.apply_action(crate::errors::datatypes::RecoveryAction::Resubscribe);
+        assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("a"), Some(1));
+        assert!(mutable.needs_snapshot);
+        assert_eq!(mutable.checkpoint, CheckPoint::default());
+        assert_eq!(mutable.sseq_gc_safe, 0);
+        PullHandler::new(&pack, &mut mutable, 1, false)
+            .apply()
+            .unwrap();
+        assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("a"), Some(1));
+        assert_eq!(mutable.get_state(), DatatypeState::SubscribingOrCreating);
+    }
+
+    #[test]
+    fn can_preserve_map_delete_sequences_on_the_final_unsubscribe_page() {
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::Map),
+            DatatypeState::Subscribed,
+            Default::default(),
+        );
+        mutable
+            .execute_local_operation(Operation::new_map_put("own".into(), b"1".as_slice().into()))
+            .unwrap();
+        mutable
+            .execute_local_operation(Operation::new_map_remove("own".into()))
+            .unwrap();
+        mutable.end_transaction(None, true).unwrap();
+        mutable.set_state(DatatypeState::Unsubscribing);
+        let mut pack = response(&mutable, CheckPoint::new(2, 1));
+        pack.state = DatatypeState::Disabled;
+        pack.transactions.push(remote_tx(
+            &Cuid::new(),
+            2,
+            3,
+            Operation::new_map_remove("peer".into()),
+        ));
+        PullHandler::new(&pack, &mut mutable, 1, false)
+            .apply()
+            .unwrap();
+        assert_eq!(mutable.get_state(), DatatypeState::Disabled);
+        assert!(mutable.push_buffer.is_empty());
+        let map = mutable.crdt.as_map().unwrap();
+        assert_eq!(map.tombstone_sseq("own"), Some(1));
+        assert_eq!(map.tombstone_sseq("peer"), Some(2));
+    }
+
+    #[test]
+    fn can_validate_empty_map_snapshot_heads_and_preserve_the_server_clock() {
+        use crate::utils::test_utils::snapshot_write_options;
+
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::Map),
+            DatatypeState::Subscribing,
+            Default::default(),
+        );
+        let empty = mutable
+            .crdt
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
+        mutable
+            .execute_remote_transaction(&remote_tx(
+                &Cuid::new(),
+                1,
+                1,
+                Operation::new_map_remove("old".into()),
+            ))
+            .unwrap();
+        let deleted = mutable
+            .crdt
+            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .unwrap();
+        for (clock, bytes) in [(0, deleted), (1, empty.clone())] {
+            let mut pack = response(&mutable, CheckPoint::default());
+            pack.snapshot_transaction = Some(remote_tx(
+                &Cuid::new_nil(),
+                0,
+                clock,
+                Operation::new_snapshot(bytes),
+            ));
+            assert!(
+                PullHandler::new(&pack, &mut mutable, 0, false)
+                    .apply()
+                    .is_err()
+            );
+            assert_eq!(
+                mutable.crdt.as_map().unwrap().tombstone_sseq("old"),
+                Some(1)
+            );
+        }
+        let mut pack = response(&mutable, CheckPoint::new(2, 0));
+        let mut tx = remote_tx(&Cuid::new_nil(), 2, 99, Operation::new_snapshot(empty));
+        Arc::make_mut(&mut tx).cseq = 0;
+        pack.snapshot_transaction = Some(tx);
+        PullHandler::new(&pack, &mut mutable, 0, false)
+            .apply()
+            .unwrap();
+        assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("old"), None);
+        mutable
+            .execute_local_operation(Operation::new_map_put("new".into(), b"1".as_slice().into()))
+            .unwrap();
+        assert_eq!(mutable.op_id.lamport, 100);
+    }
+
+    #[test]
     fn can_retain_an_approved_delete_across_pull_failure_and_retry() {
         let mut mutable = MutableDatatype::new(
             new_attribute!(DataType::Map),
@@ -474,7 +695,7 @@ mod tests_push_handlers {
         );
         let writer = Cuid::new();
         let prefix = remote_tx(&writer, 1, 1, Operation::new_map_remove("old".into()));
-        // Start at a checkpoint with an unapproved tombstone (as after snapshot decoding).
+        // Start at a checkpoint with a tombstone that has no recorded server sequence.
         mutable
             .crdt
             .execute_remote_operation(

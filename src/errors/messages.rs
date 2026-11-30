@@ -117,8 +117,7 @@ pub(crate) mod datatype {
 pub(crate) mod sync {
     use std::fmt::{Debug, Display};
 
-    pub(crate) const SNAPSHOT_SIZE_LIMIT: &str =
-        "snapshot exceeds the collection or default decoder limits";
+    pub(crate) const SNAPSHOT_SIZE_LIMIT: &str = "snapshot exceeds a server-side limit";
     pub(crate) const SNAPSHOT_UNAVAILABLE_PREFIX: &str = "snapshot unavailable: ";
 
     pub(crate) const EVENT_LOOP_PREFIX: &str = "event loop: ";
@@ -258,7 +257,7 @@ pub(crate) mod snapshot {
     pub(crate) const INVALID_UID_FORMAT: &str =
         "invalid UID format: expected 16 ASCII letters, digits, '-' or '_'";
 
-    pub(crate) const NO_SNAPSHOT_OPERATION: &str = "no snapshot operation";
+    pub(crate) const INVALID_SNAPSHOT_ENVELOPE: &str = "invalid subscription snapshot envelope";
 
     pub(crate) fn with_context(context: impl Display, message: impl Display) -> String {
         format!("{context}: {message}")

@@ -6,7 +6,7 @@ use super::buffer_with_capacity;
 use super::compression;
 pub(super) use crate::SnapshotCodecKind as Codec;
 use crate::{
-    SnapshotCompression, SnapshotDecodeLimits as Limits, SnapshotErrorReason, SnapshotWriteOptions,
+    SnapshotCompression, SnapshotErrorReason, SnapshotLimits as Limits, SnapshotWriteOptions,
 };
 
 pub(super) type Result<T> = std::result::Result<T, SnapshotErrorReason>;
@@ -96,7 +96,7 @@ pub(super) fn encode_frame(
     let frame_len = HEADER_BYTES
         .checked_add(payload.len())
         .ok_or(SnapshotErrorReason::LimitExceeded)?;
-    if frame_len > limits.max_input_bytes {
+    if frame_len > limits.max_frame_bytes {
         return Err(SnapshotErrorReason::LimitExceeded);
     }
     let mut out = buffer_with_capacity(frame_len)?;
@@ -116,7 +116,7 @@ pub(super) fn decode_frame(
 ) -> Result<(Codec, Cow<'_, [u8]>)> {
     #[cfg(not(feature = "snapshot-zstd"))]
     let _ = window_log;
-    if input.len() > limits.max_input_bytes {
+    if input.len() > limits.max_frame_bytes {
         return Err(SnapshotErrorReason::LimitExceeded);
     }
     let mut cursor = input;

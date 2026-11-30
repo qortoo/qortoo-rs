@@ -98,8 +98,8 @@ until the server can accept them. Already accepted remote transactions and snaps
 bypass write admission.
 
 The backend encodes a snapshot when a client subscribes. The complete frame must fit
-both `max_snapshot_bytes` and the default decoder input limit. The raw payload and
-Map entry count (including tombstones) must also fit the default decoder limits.
+both `max_snapshot_bytes` and the default `SnapshotLimits::max_frame_bytes`. The raw
+payload must fit the default `SnapshotLimits::max_raw_bytes`.
 Exceeding any of these limits fails the subscription with `E307` before the server
 records subscription progress. Existing subscribers can continue syncing transactions
 while new subscriptions fail. A new subscription can succeed once the state fits again.
@@ -317,6 +317,10 @@ created on subscription, not on every push. The boundary includes successfully a
 transactions even if their originating client lost its response. It excludes edits that have
 not been sent. The snapshot transaction's envelope CUID is nil; originating CUIDs inside CRDT
 conflict metadata are preserved, and the subscriber retains its own local identity.
+The receiver requires a non-nil response DUID, a single Snapshot operation with transaction
+cseq zero, a snapshot sseq matching the response checkpoint, and an empty transaction tail.
+Successful installation restores the envelope clock and the response checkpoint's cseq.
+Envelope or decode failure preserves the previous state and pending writes until recovery runs.
 
 `LocalConnectivity::new_arc()` uses `SnapshotWriteOptions::default()`: native bitcode
 and Zstd level 1. Both APIs require `snapshot-bitcode` and `snapshot-zstd`.
@@ -533,5 +537,10 @@ client pairs the acknowledged local transactions in buffer order with the server
 missing from the new remote suffix. Each local Map Remove in a transaction receives that
 transaction's sequence if its key, Lamport time, and writer still identify the current
 tombstone. A later Put or Remove therefore keeps its own state across a retry.
+Each Map tombstone in a subscription snapshot carries its winning Remove's exact server
+sequence D. The client checks `0 < D ≤ checkpoint.sseq` before installing the snapshot.
+A future client collector must use an active subscription with a completed bootstrap for the
+current generation. It must check D against that subscription's server GC boundary and verify
+the other collection conditions.
 Subscription expiry belongs to a future server backend. A GC boundary is not by itself
 permission to delete arbitrary CRDT metadata.

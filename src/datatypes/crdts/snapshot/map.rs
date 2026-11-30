@@ -11,8 +11,8 @@ use super::{
     },
 };
 use crate::{
-    SnapshotCodecKind, SnapshotDecodeLimits, SnapshotErrorReason,
-    datatypes::crdts::{map_crdt::MapCrdt, timed_node::TimedNode},
+    SnapshotCodecKind, SnapshotErrorReason, SnapshotLimits,
+    datatypes::crdts::{SnapshotHead, map_crdt::MapCrdt, timed_node::TimedNode},
     types::{timestamp::Timestamp, uid::Cuid},
     utils::json::validate_json_str,
 };
@@ -20,15 +20,8 @@ use crate::{
 impl SnapshotCodec for MapCrdt {
     const KIND: u8 = 3;
 
-    fn encode_raw(
-        &self,
-        codec: SnapshotCodecKind,
-        max_map_entries: usize,
-    ) -> Result<Vec<u8>, SnapshotErrorReason> {
+    fn encode_raw(&self, codec: SnapshotCodecKind) -> WireResult<Vec<u8>> {
         let count = self.entries.size();
-        if count > max_map_entries {
-            return Err(SnapshotErrorReason::LimitExceeded);
-        }
         let mut raw = Vec::new();
         write_size(&mut raw, count)?;
         let cuid_indices = self.write_cuid_table(&mut raw)?;
@@ -38,16 +31,17 @@ impl SnapshotCodec for MapCrdt {
 
     fn decode_snapshot(
         bytes: &[u8],
-        limits: SnapshotDecodeLimits,
-    ) -> Result<Self, SnapshotErrorReason> {
+        limits: SnapshotLimits,
+        head: Option<SnapshotHead>,
+    ) -> WireResult<Self> {
         let (codec, raw) = decode_frame(bytes, Self::KIND, limits, WINDOW_LOG)?;
         let mut cursor = raw.as_ref();
         let count = read_size(&mut cursor)?;
-        if count > limits.max_map_entries {
-            return Err(SnapshotErrorReason::LimitExceeded);
+        if head.is_some_and(|h| h.sseq == 0 && (count != 0 || h.lamport != 0)) {
+            return Err(SnapshotErrorReason::Invalid);
         }
         let cuids = read_cuid_table(&mut cursor, count)?;
-        let state = Self::read_map_blocks(&mut cursor, codec, count, &cuids)?;
+        let state = Self::read_map_blocks(&mut cursor, codec, count, &cuids, head)?;
         if !cursor.is_empty() {
             return Err(SnapshotErrorReason::Invalid);
         }
@@ -67,6 +61,7 @@ pub(super) struct SnapshotMapRow<'a> {
     pub(super) cuid_index: u32,
     #[cfg_attr(feature = "snapshot-postcard", serde(borrow))]
     pub(super) value: Option<&'a str>,
+    pub(super) tombstone_sseq: Option<u64>,
 }
 
 pub(super) type SnapshotMapBlock<'a> = [SnapshotMapRow<'a>; 32];
@@ -77,6 +72,7 @@ pub(super) fn padding() -> SnapshotMapRow<'static> {
         lamport: 0,
         cuid_index: 0,
         value: None,
+        tombstone_sseq: None,
     }
 }
 
@@ -121,6 +117,7 @@ impl MapCrdt {
                     key,
                     lamport: entry.ts.lamport(),
                     cuid_index: cuid_indices[&entry.ts.cuid().to_bytes()],
+                    tombstone_sseq: entry.tombstone_sseq,
                     value: entry
                         .v
                         .as_deref()
@@ -145,6 +142,7 @@ impl MapCrdt {
         codec: Codec,
         count: usize,
         cuids: &[Cuid],
+        head: Option<SnapshotHead>,
     ) -> WireResult<Self> {
         let mut state = Self::default();
         let mut previous: Option<Arc<str>> = None;
@@ -161,10 +159,13 @@ impl MapCrdt {
                     }
                     continue;
                 }
-                if row.lamport == 0 || previous.as_deref().is_some_and(|p| p >= row.key) {
+                if row.lamport == 0
+                    || head.is_some_and(|h| row.lamport > h.lamport)
+                    || previous.as_deref().is_some_and(|p| p >= row.key)
+                {
                     return Err(SnapshotErrorReason::Invalid);
                 }
-                let node = row.to_timed_node(cuids)?;
+                let node = row.to_timed_node(cuids, head)?;
                 let key: Arc<str> = row.key.into();
                 state
                     .replace(key.clone(), Some(node))
@@ -177,10 +178,11 @@ impl MapCrdt {
 }
 
 impl SnapshotMapRow<'_> {
-    fn to_timed_node(&self, cuids: &[Cuid]) -> WireResult<TimedNode> {
+    fn to_timed_node(&self, cuids: &[Cuid], head: Option<SnapshotHead>) -> WireResult<TimedNode> {
         let cuid = cuids
             .get(self.cuid_index as usize)
             .ok_or(SnapshotErrorReason::Invalid)?;
+        self.validate_tombstone_sseq(head)?;
         let value = self
             .value
             .map(|value| validate_json_str(value.as_bytes()).map(|_| Arc::from(value.as_bytes())))
@@ -189,8 +191,18 @@ impl SnapshotMapRow<'_> {
         Ok(TimedNode {
             ts: Timestamp::new(self.lamport, cuid),
             v: value,
-            tombstone_sseq: None,
+            tombstone_sseq: self.tombstone_sseq,
         })
+    }
+
+    fn validate_tombstone_sseq(&self, head: Option<SnapshotHead>) -> WireResult<()> {
+        let is_tombstone = self.value.is_none();
+        match (is_tombstone, self.tombstone_sseq) {
+            (false, None) => Ok(()),
+            (true, None) if head.is_none() => Ok(()),
+            (true, Some(sseq)) if sseq > 0 && head.is_none_or(|head| sseq <= head.sseq) => Ok(()),
+            _ => Err(SnapshotErrorReason::Invalid),
+        }
     }
 }
 

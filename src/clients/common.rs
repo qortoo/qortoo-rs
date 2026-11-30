@@ -11,7 +11,7 @@ use parking_lot::RwLock;
 use tokio::runtime::Handle;
 
 use crate::{
-    CollectionInfo, SnapshotDecodeLimits,
+    CollectionInfo, SnapshotLimits,
     clients::datatype_manager::DatatypeManager,
     connectivity::Connectivity,
     types::{common::ArcStr, uid::Cuid},
@@ -25,7 +25,7 @@ pub struct ClientCommon {
     pub handle: Handle,
     pub connectivity: Arc<dyn Connectivity>,
     pub(super) collection_info: OnceCell<Arc<CollectionInfo>>,
-    pub snapshot_decode_limits: SnapshotDecodeLimits,
+    pub snapshot_decode_limits: SnapshotLimits,
     datatype_manager: RwLock<Weak<RwLock<DatatypeManager>>>,
     last_sub_gen: AtomicU64,
 }
@@ -35,7 +35,7 @@ impl ClientCommon {
         collection: ArcStr,
         alias: ArcStr,
         connectivity: Arc<dyn Connectivity>,
-        snapshot_decode_limits: SnapshotDecodeLimits,
+        snapshot_decode_limits: SnapshotLimits,
     ) -> Arc<Self> {
         let cuid = Cuid::new();
         let thread_name = format!("{collection}/{alias}/{cuid}");
