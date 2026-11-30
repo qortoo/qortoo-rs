@@ -68,8 +68,9 @@
  *   `qortoo_datatype_*` and reached through `qortoo_<type>_as_datatype`, replacing
  *   the per-type copy of each.
  * - 1: separate client construction and registration.
+ * - 2: Map handles, raw JSON operations, and transactions.
  */
-#define QORTOO_ABI_VERSION_MINOR 1
+#define QORTOO_ABI_VERSION_MINOR 2
 
 /**
  * Opaque handle to a `qortoo::Client`.
@@ -97,6 +98,12 @@ typedef struct QortooDatatype QortooDatatype;
  * several `qortoo_client_new` calls to share one in-memory backend.
  */
 typedef struct QortooLocalConnectivity QortooLocalConnectivity;
+
+/**
+ * Opaque handle to a `qortoo::Map`. Cheap to clone on the Rust side; every handle
+ * shares the same underlying datatype.
+ */
+typedef struct QortooMap QortooMap;
 
 /**
  * Opaque handle to a `qortoo::Variable`. Cheap to clone on the Rust side; every handle
@@ -179,6 +186,31 @@ typedef struct QortooDatatypeOptions {
 typedef int32_t (*QortooTxCallback)(struct QortooCounter *tx_counter, uintptr_t userdata);
 
 /**
+ * Caller-owned byte buffer returned by this library (e.g. a JSON payload). Release it
+ * exactly once with `qortoo_owned_bytes_free`.
+ *
+ * `{data: null, len: 0}` is the "no buffer" sentinel that an output parameter holds
+ * until a call produces a buffer. Freeing the sentinel is a no-op.
+ */
+typedef struct QortooOwnedBytes {
+  /**
+   * Start of the buffer, or null for the empty sentinel.
+   */
+  uint8_t *data;
+  /**
+   * Length of the buffer in bytes.
+   */
+  uintptr_t len;
+} QortooOwnedBytes;
+
+/**
+ * Transaction body. Receives a transaction-scoped map (owned by Rust — do NOT
+ * free) and the userdata given to `qortoo_map_transaction`. Return 0 to commit,
+ * non-zero to roll back.
+ */
+typedef int32_t (*QortooMapTxCallback)(struct QortooMap *tx_map, uintptr_t userdata);
+
+/**
  * Observability configuration. Every string is nullable; a null selects the default
  * described on the field. A zeroed struct installs nothing but is still valid.
  */
@@ -221,25 +253,6 @@ typedef struct QortooObservabilityOptions {
    */
   const char *metrics_listen_addr;
 } QortooObservabilityOptions;
-
-/**
- * Caller-owned byte buffer returned by this library (e.g. a JSON payload). Release it
- * exactly once with `qortoo_owned_bytes_free`.
- *
- * `{data: null, len: 0}` is the "no buffer" sentinel that an output parameter holds
- * until the call succeeds; freeing it is a no-op. A successful call replaces it with a
- * non-empty buffer.
- */
-typedef struct QortooOwnedBytes {
-  /**
-   * Start of the buffer, or null for the empty sentinel.
-   */
-  uint8_t *data;
-  /**
-   * Length of the buffer in bytes.
-   */
-  uintptr_t len;
-} QortooOwnedBytes;
 
 /**
  * Transaction body. Receives a transaction-scoped variable (owned by Rust — do NOT
@@ -472,6 +485,121 @@ void qortoo_local_connectivity_set_realtime(struct QortooLocalConnectivity *conn
  * Releases the connectivity handle. Clients created with it keep their own reference.
  */
 void qortoo_local_connectivity_free(struct QortooLocalConnectivity *conn);
+
+/**
+ * Builds a map in `Creating` state (writable). `options` may be null.
+ * The handler `userdata_drop` (if provided) fires exactly once even on failure.
+ */
+struct QortooMap *qortoo_map_create(const struct QortooClient *client,
+                                    const char *key,
+                                    const struct QortooDatatypeOptions *options,
+                                    struct QortooError *err_out);
+
+/**
+ * Builds a map in `Subscribing` state (read-only until synced). `options` may be null.
+ * The handler `userdata_drop` (if provided) fires exactly once even on failure.
+ */
+struct QortooMap *qortoo_map_subscribe(const struct QortooClient *client,
+                                       const char *key,
+                                       const struct QortooDatatypeOptions *options,
+                                       struct QortooError *err_out);
+
+/**
+ * Builds a map in `SubscribingOrCreating` state (writable). `options` may be null.
+ * The handler `userdata_drop` (if provided) fires exactly once even on failure.
+ */
+struct QortooMap *qortoo_map_subscribe_or_create(const struct QortooClient *client,
+                                                 const char *key,
+                                                 const struct QortooDatatypeOptions *options,
+                                                 struct QortooError *err_out);
+
+/**
+ * Releases this map handle; the underlying datatype lives on inside the client.
+ * Any shared handle obtained from `qortoo_map_as_datatype` dies with it.
+ */
+void qortoo_map_free(struct QortooMap *map);
+
+/**
+ * Returns this map as the shared handle the `qortoo_datatype_*` entry points
+ * take — those cover synchronization, metadata, and handlers.
+ *
+ * The result borrows `map`: it is a pointer to a field of the map handle, valid
+ * for exactly as long as that handle. It is not a second handle and is never released
+ * on its own — `qortoo_map_free` releases the allocation exactly once, and this
+ * pointer dies with it.
+ */
+const struct QortooDatatype *qortoo_map_as_datatype(const struct QortooMap *map);
+
+/**
+ * Returns the number of live entries, or zero for a null handle.
+ */
+uintptr_t qortoo_map_len(const struct QortooMap *map);
+
+/**
+ * Stores exactly one UTF-8 JSON value and writes the previous value to
+ * `previous_out`. The key is `key_len` UTF-8 bytes and may contain NUL; a zero
+ * length denotes the empty key. A missing previous entry or an error leaves
+ * `{NULL, 0}`. A stored JSON null returns the bytes `null`. Release returned
+ * buffers with `qortoo_owned_bytes_free`.
+ */
+void qortoo_map_put_raw(const struct QortooMap *map,
+                        const uint8_t *key,
+                        uintptr_t key_len,
+                        const uint8_t *data,
+                        uintptr_t len,
+                        struct QortooOwnedBytes *previous_out,
+                        struct QortooError *err_out);
+
+/**
+ * Reads the local value into `value_out`. The key and output buffer follow the
+ * same rules as `qortoo_map_put_raw`. A missing entry returns `{NULL, 0}`
+ * with success.
+ */
+void qortoo_map_get_raw(const struct QortooMap *map,
+                        const uint8_t *key,
+                        uintptr_t key_len,
+                        struct QortooOwnedBytes *value_out,
+                        struct QortooError *err_out);
+
+/**
+ * Removes a live entry and writes its previous value to `previous_out`.
+ * The key and output buffer follow the same rules as `qortoo_map_put_raw`.
+ * An absent entry returns `{NULL, 0}` with success.
+ */
+void qortoo_map_remove_raw(const struct QortooMap *map,
+                           const uint8_t *key,
+                           uintptr_t key_len,
+                           struct QortooOwnedBytes *previous_out,
+                           struct QortooError *err_out);
+
+/**
+ * Executes `callback` atomically. The callback runs inline on the calling thread with a
+ * transaction-scoped map handle owned by Rust (do NOT free it, do NOT keep it
+ * after returning). A non-zero return rolls back every operation performed inside.
+ */
+void qortoo_map_transaction(const struct QortooMap *map,
+                            const char *tag,
+                            QortooMapTxCallback callback,
+                            uintptr_t userdata,
+                            struct QortooError *err_out);
+
+/**
+ * `qortoo_map_transaction` continuing the caller's trace.
+ *
+ * `traceparent`/`tracestate` carry the W3C trace context of the calling span (both
+ * nullable); the commit and any sync it triggers become children of that span.
+ *
+ * This is a separate entry point rather than an extension of
+ * `qortoo_map_transaction` so a caller that does not propagate context pays for
+ * none of it.
+ */
+void qortoo_map_transaction_with_context(const struct QortooMap *map,
+                                         const char *tag,
+                                         const char *traceparent,
+                                         const char *tracestate,
+                                         QortooMapTxCallback callback,
+                                         uintptr_t userdata,
+                                         struct QortooError *err_out);
 
 /**
  * Installs the logging, tracing, and metrics pipelines described by `options`

@@ -14,7 +14,7 @@ example, without owning anything defined there.
 |------|---------|
 | Boundary crate | `qortoo-ffi`, the `staticlib` every binding actually links |
 | Shared handle | The one `QortooDatatype` pointer every datatype kind can be reached through for the operations that do not depend on which kind it is |
-| Concrete handle | A kind-specific pointer (`QortooCounter`, `QortooVariable`) for operations whose signature has to name that kind |
+| Concrete handle | A kind-specific pointer (`QortooCounter`, `QortooVariable`, `QortooMap`) for operations whose signature has to name that kind |
 | Guarded entry point | One that wraps its body so a Rust panic cannot unwind into foreign code |
 | ABI major/minor | The compatibility contract a binding checks before making any other call |
 | Native SDK | The staged header, static library, and manifest a binding's build consumes |
@@ -92,6 +92,12 @@ round trip exactly. Nothing about this representation is specific to Rust or to 
 binding's own serialization format — the same bytes must be readable by whichever encoder or
 decoder a binding's own language provides. See [`docs/variable.md`](variable.md) for the value
 contract this buffer carries.
+
+ABI 1.2 exposes Map creation, subscription, length, raw JSON entry operations,
+and transactions. Entry keys cross as a UTF-8 byte pointer and length, including
+empty keys and embedded NUL bytes. On success a missing entry leaves the output
+at `{NULL, 0}`. A stored JSON null returns an owned buffer containing `null`.
+Every returned buffer is released with `qortoo_owned_bytes_free`.
 
 **Foreign userdata is released exactly once, on every path, including failure.** A handler or
 transaction registration carries userdata as a plain integer the binding chose, never a pointer

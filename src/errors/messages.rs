@@ -343,8 +343,6 @@ pub(crate) mod ffi {
 
     pub(crate) const NULL_DATATYPE: &str = "[E998] datatype is null";
 
-    pub(crate) const NULL_DATA: &str = "[E998] data is null";
-
     pub(crate) const PANIC: &str = "[E999] Rust panic caught at the FFI boundary";
 
     pub(crate) fn null_argument(name: impl Display) -> String {
@@ -353,6 +351,10 @@ pub(crate) mod ffi {
 
     pub(crate) fn invalid_utf8_argument(name: impl Display) -> String {
         format!("[E998] {name} is not valid UTF-8")
+    }
+
+    pub(crate) fn invalid_byte_length(name: impl Display) -> String {
+        format!("[E998] {name} length exceeds the maximum buffer size")
     }
 
     pub(crate) fn wrong_handle_type(name: impl Display) -> String {
