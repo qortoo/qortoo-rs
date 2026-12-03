@@ -362,3 +362,21 @@ fn can_keep_pending_writes_when_collection_state_limit_rejects_the_merge(
     assert_eq!(first.get::<bool>("earlier").unwrap(), Some(true));
     assert_eq!(first.get::<String>("b").unwrap(), Some(payload));
 }
+
+#[test]
+fn can_keep_map_tombstones_after_syncing_without_gc_support() {
+    let client = Client::builder("test-map", "null-connectivity")
+        .build_and_open()
+        .unwrap();
+    let map = client.create_datatype("settings").build_map().unwrap();
+    map.put("key", &1).unwrap();
+    map.sync().unwrap();
+
+    map.remove("key").unwrap();
+    let tombstone_bytes = map.get_state_bytes();
+    assert!(tombstone_bytes > 0);
+    map.sync().unwrap();
+    assert_eq!(map.get_synced_client_version(), map.get_client_version());
+    assert_eq!(map.get_state_bytes(), tombstone_bytes);
+    assert!(map.is_empty());
+}
