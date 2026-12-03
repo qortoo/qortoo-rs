@@ -459,3 +459,57 @@ fn can_retry_a_partial_unsubscribe_and_finish_batched_sync_for_a_readonly_peer()
     );
     assert_eq!(reader.get_value(), 10);
 }
+
+#[test]
+fn can_disable_a_map_after_a_partially_applied_remote_transaction() {
+    let f = TestFixture::new(get_test_ids!());
+    let source_client = f.client("source");
+    let source = source_client.create_datatype(&f.key).build_map().unwrap();
+    source.put("removed", &1).unwrap();
+    source.sync().unwrap();
+
+    let client = f.client("subscriber");
+    let map = client.subscribe_datatype(&f.key).build_map().unwrap();
+    map.sync().unwrap();
+    let server = f.server();
+    let wired = server
+        .read()
+        .get_wired_datatype(&client.get_cuid())
+        .unwrap();
+    let checkpoint = wired.core.mutable.read().checkpoint;
+
+    source.remove("removed").unwrap();
+    source.sync().unwrap();
+    let interceptor = f.interceptor(&client);
+    let receiving_map = map.clone();
+    interceptor.set_after_pull(move |pull| {
+        let [transaction] = pull.transactions.as_mut_slice() else {
+            panic!("expected the remote deletion");
+        };
+        let mut transaction_with_error = (**transaction).clone();
+        // The same writer and Lamport time cannot both remove and recreate the key.
+        let mut conflicting = Operation::new_map_put("removed".into(), b"2".as_slice().into());
+        conflicting.set_lamport(transaction.operations[0].lamport);
+        transaction_with_error.push_operation(conflicting);
+        *transaction = Arc::new(transaction_with_error);
+
+        // This write commits after the request was sent and has never reached the server.
+        receiving_map.put("unsent", &true).unwrap();
+        Ok(())
+    });
+    let result = map.sync();
+    interceptor.set_after_pull(|_| Ok(()));
+    assert!(matches!(result, Err(DatatypeError::Internal(_))));
+    assert_eq!(map.get_state(), DatatypeState::Disabled);
+    assert_eq!(map.to_json().unwrap(), serde_json::json!({"unsent": true}));
+    {
+        let mutable = wired.core.mutable.read();
+        assert_eq!(mutable.checkpoint, checkpoint);
+        assert!(mutable.push_buffer.is_empty());
+        assert_eq!(
+            mutable.crdt.as_map().unwrap().tombstone_sseq("removed"),
+            Some(2)
+        );
+    }
+    assert_eq!(server.read().synced.crdt.as_map().unwrap().len(), 0);
+}

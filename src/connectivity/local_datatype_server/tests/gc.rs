@@ -1,4 +1,5 @@
 use super::*;
+use crate::{connectivity::Connectivity, datatypes::Crdt};
 
 #[test]
 fn can_hold_gc_acknowledgements_until_the_entire_push_buffer_is_drained() {
@@ -355,8 +356,16 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
     let f = TestFixture::new(get_test_ids!());
     let writer = f.client("writer");
     let map = writer.create_datatype(f.key.clone()).build_map().unwrap();
-    map.put("k", &1).unwrap();
+    map.transaction("seed", |map| {
+        map.put("k", &1)?;
+        map.put("live", &true)?;
+        Ok(())
+    })
+    .unwrap();
     map.sync().unwrap();
+    let server = f.server();
+    let mut history = vec![server.read().synced.history.back().unwrap().clone()];
+    let live_bytes = 42 + "live".len() as u64 + b"true".len() as u64;
     let reader = f.client("peer");
     let peer = reader
         .subscribe_datatype(f.key.clone())
@@ -373,9 +382,9 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
     .unwrap();
     map.sync().unwrap();
     map.sync().unwrap();
-    let server = f.server();
+    history.push(server.read().synced.history.back().unwrap().clone());
     let retained_bytes = map.get_state_bytes();
-    assert!(retained_bytes > 0);
+    assert_eq!(retained_bytes, live_bytes + 42 + 1);
     assert_eq!(
         server
             .read()
@@ -390,17 +399,14 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
     peer.sync().unwrap();
     assert!(!peer.contains_key("k"));
     assert_eq!(peer.get_state_bytes(), retained_bytes);
-    let (mut uncollected, mut clock) = {
-        let server = server.read();
-        assert!(server.synced.sseq_gc_safe < 2);
-        (server.synced.crdt.fork_for_batch(), server.synced.lamport)
-    };
+    history.push(server.read().synced.history.back().unwrap().clone());
+    assert!(server.read().synced.sseq_gc_safe < 2);
     peer.sync().unwrap();
     assert_eq!(server.read().synced.sseq_gc_safe, 2);
-    assert_eq!(server.read().synced.crdt.logical_state_bytes(), 0);
-    assert_eq!(peer.get_state_bytes(), 0);
+    assert_eq!(server.read().synced.crdt.logical_state_bytes(), live_bytes);
+    assert_eq!(peer.get_state_bytes(), live_bytes);
     map.sync().unwrap();
-    assert_eq!(map.get_state_bytes(), 0);
+    assert_eq!(map.get_state_bytes(), live_bytes);
 
     let newcomer = f.client("newcomer");
     let fresh = newcomer
@@ -408,20 +414,200 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
         .build_map()
         .unwrap();
     fresh.sync().unwrap();
-    assert_eq!(fresh.get_state_bytes(), 0);
-    fresh.put("k", &4).unwrap();
-    fresh.sync().unwrap();
-    {
-        let server = server.read();
-        let recreation = server.synced.history.back().unwrap();
-        assert!(recreation.operations[0].lamport > clock);
-        uncollected
-            .execute_remote_transaction(recreation, &mut clock)
-            .unwrap();
-        assert_eq!(uncollected.as_map(), server.synced.crdt.as_map());
-    }
+    assert_eq!(fresh.get_state_bytes(), live_bytes);
+    assert_eq!(fresh.to_json().unwrap(), serde_json::json!({"live": true}));
+
+    let before_recreation = server.read().synced.lamport;
+    map.put("k", &4).unwrap();
     map.sync().unwrap();
+    let recreation = server.read().synced.history.back().unwrap().clone();
+    assert!(recreation.operations[0].lamport > before_recreation);
+    history.push(recreation);
     peer.sync().unwrap();
+    fresh.sync().unwrap();
+
+    let mut replay = Crdt::new(DataType::Map);
+    let mut clock = 0;
+    assert_eq!(
+        history.iter().map(|tx| tx.sseq).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    for tx in history {
+        replay.execute_remote_transaction(&tx, &mut clock).unwrap();
+    }
+    let expected = serde_json::json!({"k": 4, "live": true});
+    let replay = replay.as_map().unwrap();
+    assert_eq!(replay.to_json().unwrap(), expected);
+    let backend = server.read();
+    assert_eq!(backend.synced.lamport, clock);
+    let backend = backend.synced.crdt.as_map().unwrap();
+    assert_eq!(backend.to_json().unwrap(), expected);
+    assert_eq!(backend.len(), replay.len());
+    for replica in [&map, &peer, &fresh] {
+        assert_eq!(replica.to_json().unwrap(), expected);
+        assert_eq!(replica.len(), replay.len());
+    }
+}
+
+#[test]
+fn can_fence_a_retired_map_writer_after_collection_and_recover_from_a_snapshot() {
+    let f = TestFixture::new(get_test_ids!());
+    let client = f.client("writer");
+    let map = client.create_datatype(&f.key).build_map().unwrap();
+    map.put("k", &1).unwrap();
+    map.sync().unwrap();
+
+    let peer_client = f.client("retired");
+    let peer = peer_client.subscribe_datatype(&f.key).build_map().unwrap();
+    peer.sync().unwrap();
+    peer.put("k", &2).unwrap();
+    let server = f.server();
+    let wired = server
+        .read()
+        .get_wired_datatype(&peer_client.get_cuid())
+        .unwrap();
+    map.transaction("delete", |map| {
+        map.put("k", &3)?;
+        map.remove("k")?;
+        Ok(())
+    })
+    .unwrap();
+    map.sync().unwrap();
+    map.sync().unwrap();
+    assert!(map.get_state_bytes() > 0);
+    f.remove_client_subscription(&peer_client);
+    map.sync().unwrap();
+    assert_eq!(map.get_state_bytes(), 0);
+    let (head, clock) = {
+        let backend = server.read();
+        assert_eq!(backend.synced.sseq_gc_safe, 2);
+        assert_eq!(backend.synced.crdt.logical_state_bytes(), 0);
+        (backend.synced.sseq_at_server, backend.synced.lamport)
+    };
+    let delayed = Arc::new(parking_lot::Mutex::new(None));
+    let captured = delayed.clone();
+    let interceptor = wired.get_wired_interceptor();
+    interceptor
+        .set_before_push(move |push| {
+            if push.state == DatatypeState::Subscribed {
+                assert_eq!(push.transactions.len(), 1);
+                assert!(push.transactions[0].operations[0].lamport < clock);
+                let request = PushPullPack {
+                    transactions: push.transactions.clone(),
+                    checkpoint: push.checkpoint,
+                    sseq_gc_safe: push.sseq_gc_safe,
+                    has_more: push.has_more,
+                    ..push.get_pulled_stub()
+                };
+                assert!(captured.lock().replace(request).is_none());
+            } else {
+                assert_eq!(push.state, DatatypeState::Subscribing);
+                assert!(push.transactions.is_empty());
+                assert_eq!(push.checkpoint, CheckPoint::default());
+            }
+        })
+        .set_after_pull(|pull| {
+            if pull.has_snapshot() {
+                assert!(pull.error.is_none());
+            } else {
+                assert!(matches!(
+                    pull.error,
+                    Some(PushPullError::MissingSubscription(_))
+                ));
+            }
+            Ok(())
+        });
+
+    let result = peer.sync();
+    interceptor
+        .set_before_push(|_| {})
+        .set_after_pull(|_| Ok(()));
+    result.unwrap();
+    let delayed = delayed.lock().take().unwrap();
+    assert!(server.read().max_sub_gens[&peer_client.get_cuid()] > delayed.sub_gen);
+    {
+        let recovered = wired.core.mutable.read();
+        assert_eq!(recovered.checkpoint, CheckPoint::new(head, 0));
+        assert_eq!(recovered.op_id.lamport, clock);
+        assert!(recovered.push_buffer.is_empty());
+    }
+    assert_eq!(peer.get_state(), DatatypeState::Subscribed);
+    assert_eq!(peer.get_state_bytes(), 0);
+
+    let replay = f.connectivity.push_pull(&delayed).unwrap();
+    assert!(matches!(
+        replay.error,
+        Some(PushPullError::MissingSubscription(_))
+    ));
+    {
+        let backend = server.read();
+        assert_eq!(backend.synced.sseq_at_server, head);
+        assert_eq!(backend.synced.lamport, clock);
+        assert_eq!(backend.synced.crdt.logical_state_bytes(), 0);
+    }
+
+    peer.put("k", &4).unwrap();
+    peer.sync().unwrap();
+    assert!(server.read().synced.lamport > clock);
+    map.sync().unwrap();
     assert_eq!(map.get::<i32>("k").unwrap(), Some(4));
-    assert_eq!(peer.get::<i32>("k").unwrap(), Some(4));
+}
+
+#[test]
+fn can_collect_only_map_deletes_acknowledged_by_a_readonly_peer() {
+    let f = TestFixture::new(get_test_ids!());
+    let client = f.client("writer");
+    let map = client.create_datatype(&f.key).build_map().unwrap();
+    map.transaction("seed", |map| {
+        for key in ["a", "b", "keep"] {
+            map.put(key, &1)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    map.sync().unwrap();
+    let reader_client = f.client("reader");
+    let reader = reader_client
+        .subscribe_datatype(&f.key)
+        .with_readonly()
+        .build_map()
+        .unwrap();
+    reader.sync().unwrap();
+
+    map.remove("a").unwrap();
+    map.sync().unwrap();
+    reader.sync().unwrap(); // Applies deletion 2, still reports progress at 1.
+    map.remove("b").unwrap();
+    map.sync().unwrap();
+    map.sync().unwrap();
+    let server = f.server();
+    let live_bytes = 42 + "keep".len() as u64 + 1;
+    let deleted_bytes = 42 + 1;
+    assert_eq!(server.read().synced.sseq_gc_safe, 1);
+    assert_eq!(map.get_state_bytes(), live_bytes + 2 * deleted_bytes);
+
+    reader.sync().unwrap(); // Reports 2, applies deletion 3.
+    map.sync().unwrap();
+    assert_eq!(server.read().synced.sseq_gc_safe, 2);
+    {
+        let backend = server.read();
+        let state = backend.synced.crdt.as_map().unwrap();
+        assert_eq!(state.tombstone_sseq("a"), None);
+        assert_eq!(state.tombstone_sseq("b"), Some(3));
+        assert_eq!(
+            backend.synced.crdt.logical_state_bytes(),
+            live_bytes + deleted_bytes
+        );
+    }
+    for replica in [&map, &reader] {
+        assert_eq!(replica.to_json().unwrap(), serde_json::json!({"keep": 1}));
+        assert_eq!(replica.get_state_bytes(), live_bytes + deleted_bytes);
+    }
+
+    reader.unsubscribe().unwrap();
+    reader.sync().unwrap();
+    map.sync().unwrap();
+    assert_eq!(server.read().synced.sseq_gc_safe, 3);
+    assert_eq!(map.get_state_bytes(), live_bytes);
+    assert_eq!(map.get::<i32>("keep").unwrap(), Some(1));
 }

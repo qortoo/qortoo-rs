@@ -5,7 +5,8 @@ use crate::{
     datatypes::{
         common::ReturnType,
         crdts::{
-            Crdt, LocalOperationOutcome, RollbackAction, map_crdt::MapCrdt, snapshot::SnapshotCodec,
+            Crdt, GarbageCollect, LocalOperationOutcome, RollbackAction, map_crdt::MapCrdt,
+            snapshot::SnapshotCodec,
         },
     },
     operations::{Operation, transaction::Transaction},
@@ -481,4 +482,47 @@ fn can_reject_malformed_snapshots_without_replacing_the_crdt() {
         crdt.as_map().unwrap().shared_value("a").as_deref(),
         Some(b"null".as_slice())
     );
+}
+
+#[test]
+fn can_recount_map_entries_after_collecting_only_eligible_tombstones() {
+    let mut map = MapCrdt::default();
+    let writer = Cuid::new();
+    for (key, sseq) in [("eligible", 2), ("later", 3)] {
+        let remove = operation(key, None, sseq);
+        map.execute_remote_operation(
+            &OperationContext::try_new(&remove, &writer, Some(sseq)).unwrap(),
+        )
+        .unwrap();
+    }
+    local(&mut map, "pending", Some(b"1"), 4);
+    local(&mut map, "pending", None, 5);
+    local(&mut map, "live", Some(b"null"), 6);
+
+    map.collect_tombstones(2);
+    assert!(!map.entries.contains_key("eligible"));
+    assert_eq!(map.tombstone_sseq("later"), Some(3));
+    assert_eq!(map.entries.get("pending").unwrap().tombstone_sseq, None);
+    assert_eq!(
+        map.shared_value("live").as_deref(),
+        Some(b"null".as_slice())
+    );
+
+    let (mut live, mut tombstones, mut tombstone_bytes, mut total_bytes) = (0, 0, 0, 0);
+    for (key, entry) in map.entries.iter() {
+        let base_bytes = 42 + key.len() as u64;
+        total_bytes += base_bytes;
+        if let Some(value) = &entry.v {
+            live += 1;
+            total_bytes += value.len() as u64;
+        } else {
+            tombstones += 1;
+            tombstone_bytes += base_bytes;
+        }
+    }
+    assert_eq!((live, tombstones), (1, 2));
+    assert_eq!(map.len(), live);
+    assert_eq!(map.tombstone_count, tombstones);
+    assert_eq!(map.tombstone_bytes, tombstone_bytes);
+    assert_eq!(map.logical_state_bytes(), total_bytes);
 }
