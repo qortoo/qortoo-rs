@@ -1,3 +1,6 @@
+mod allocation_tracking;
+mod lifecycle_benchmark;
+
 use std::{borrow::Cow, sync::Arc};
 
 use super::{
