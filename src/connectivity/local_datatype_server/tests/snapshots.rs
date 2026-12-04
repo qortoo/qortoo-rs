@@ -279,7 +279,11 @@ fn can_apply_snapshot_policy_for_each_available_writer_and_datatype() {
                 };
                 assert_eq!(&body.data[..4], b"QTSN");
                 assert_eq!(body.data[6], codec.id());
-                assert_eq!(body.data[7], compression.id());
+                let expected_compression = match kind {
+                    DataType::Counter => Compression::None,
+                    _ => compression,
+                };
+                assert_eq!(body.data[7], expected_compression.id());
                 let mut restored = Crdt::new(kind);
                 restored
                     .deserialize(&body.data, Default::default(), None)

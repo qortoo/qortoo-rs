@@ -104,7 +104,7 @@ let _ = qortoo::LocalConnectivity::new_arc();
 pub struct SnapshotWriteOptions {
     /// Encoding used before compression.
     pub codec: SnapshotCodecKind,
-    /// Compression applied to the complete payload.
+    /// Compression applied to the complete payload. The SDK writer always leaves Counter payloads uncompressed.
     pub compression: SnapshotCompression,
 }
 
