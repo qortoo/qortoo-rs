@@ -35,7 +35,17 @@ impl SnapshotCodec for MapCrdt {
         head: Option<SnapshotHead>,
     ) -> WireResult<Self> {
         let (codec, raw) = decode_frame(bytes, Self::KIND, limits, WINDOW_LOG)?;
-        let mut cursor = raw.as_ref();
+        Self::decode_raw(codec, raw.as_ref(), head)
+    }
+}
+
+impl MapCrdt {
+    pub(super) fn decode_raw(
+        codec: Codec,
+        raw: &[u8],
+        head: Option<SnapshotHead>,
+    ) -> WireResult<Self> {
+        let mut cursor = raw;
         let count = read_size(&mut cursor)?;
         if head.is_some_and(|h| h.sseq == 0 && (count != 0 || h.lamport != 0)) {
             return Err(SnapshotErrorReason::Invalid);
