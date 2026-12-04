@@ -57,8 +57,9 @@ The response carries the work the client should apply and either the new state o
 Call `LocalConnectivity::create_collection(name, info)` to configure a collection
 before opening a client for it. Use `create_collection_with_options(name, info, options)`
 to set server-only `LocalCollectionOptions`. Its `snapshot_write_options` selects the
-codec and compression for the collection. `create_collection` uses the backend's
-default writer. Clients read the codec and compression from the snapshot header.
+codec and compression for the collection. Counter snapshots always use the selected
+codec with no compression. `create_collection` uses the backend's default writer.
+Clients read the codec and compression from the snapshot header.
 Use `LocalCollectionOptions::new(writer)` to set a writer with both server policy
 checks enabled.
 

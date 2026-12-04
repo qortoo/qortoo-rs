@@ -12,10 +12,11 @@ encoding and decoding failures.
 CRDT state → datatype payload → optional Zstd → QTSN header + stored payload
 ```
 
-`SnapshotWriteOptions` selects Bitcode or Postcard and compression independently. Cargo
-features determine available capabilities; when both codecs are enabled, the writer can
-select either. Readers select the decoder from the header, independently of their own writer
-policy. Unknown or disabled capabilities are rejected without fallback.
+`SnapshotWriteOptions` selects Bitcode or Postcard and compression independently. The SDK writer
+always leaves Counter payloads uncompressed because they contain only one integer. Cargo features
+determine available capabilities. Readers select the decoder from the header, independently of their
+own writer policy, and can still read Zstd-compressed Counter frames when `snapshot-zstd` is enabled.
+Unknown or disabled capabilities are rejected without fallback.
 
 The fixed envelope and Map metadata below specify exact byte widths. Tables of codec fields
 describe logical schemas in declaration order, not fixed offsets or native Rust memory layouts.

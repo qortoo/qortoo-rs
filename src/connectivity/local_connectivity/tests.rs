@@ -463,11 +463,11 @@ fn can_write_snapshots_with_collection_options() {
             client.get_collection_info(),
             Some(&CollectionInfo::default())
         );
-        let counter = client.create_datatype("counter").build_counter().unwrap();
-        counter.sync().unwrap();
+        let variable = client.create_datatype("variable").build_variable().unwrap();
+        variable.sync().unwrap();
 
         let mut request =
-            PushPullPack::new(&counter.get_core().core.attr, DatatypeState::Subscribing);
+            PushPullPack::new(&variable.get_core().core.attr, DatatypeState::Subscribing);
         request.cuid = Cuid::new();
         backend.open_client(collection, &request.cuid).unwrap();
         let response = backend.push_pull(&request).unwrap();
@@ -477,7 +477,7 @@ fn can_write_snapshots_with_collection_options() {
         };
         assert_eq!(
             body.data,
-            Crdt::new(DataType::Counter)
+            Crdt::new(DataType::Variable)
                 .serialize(options, SnapshotLimits::UNLIMITED)
                 .unwrap()
         );

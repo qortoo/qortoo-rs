@@ -10,7 +10,7 @@ use super::{
     variable_crdt::VariableCrdt,
 };
 use crate::{
-    DataType, DatatypeError, SnapshotLimits, SnapshotWriteOptions,
+    DataType, DatatypeError, SnapshotCompression, SnapshotLimits, SnapshotWriteOptions,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::transaction::Transaction,
     types::operation_context::OperationContext,
@@ -144,7 +144,13 @@ impl Crdt {
         limits: SnapshotLimits,
     ) -> Result<Box<[u8]>, DatatypeError> {
         match self {
-            Self::Counter(c) => c.encode_snapshot(options, limits),
+            Self::Counter(c) => c.encode_snapshot(
+                SnapshotWriteOptions {
+                    compression: SnapshotCompression::None,
+                    ..options
+                },
+                limits,
+            ),
             Self::Variable(v) => v.encode_snapshot(options, limits),
             Self::Map(m) => m.encode_snapshot(options, limits),
         }
