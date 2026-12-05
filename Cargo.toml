@@ -84,7 +84,6 @@ strum_macros = "^0.28.0"
 regex = "^1.13.1"
 serde = "^1.0.229"
 serde_json = "^1.0.154"
-rpds = "^1.2.1"
 dyn-fmt = "^0.4.3"
 backon = { version = "^1.6.0", default-features = false, features = ["tokio-sleep"] }
 metrics = "^0.24.6"

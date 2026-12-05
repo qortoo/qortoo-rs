@@ -170,8 +170,18 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
         ),
     };
     let mut pushed = PushPullPack::new(&attr, DatatypeState::Creating);
-    pushed.transactions = vec![transaction(&pushed.cuid, 1, operation(7))];
+    // Start Map with an approved tombstone that both new transactions overwrite.
+    let (initial, next) = if data_type == DataType::Map {
+        (10, 7)
+    } else {
+        (7, 10)
+    };
+    pushed.transactions = vec![transaction(&pushed.cuid, 1, operation(initial))];
     assert!(server.process(&pushed, false).unwrap().error.is_none());
+    if let Some(map) = server.synced.crdt.as_map() {
+        assert_eq!(map.tombstone_sseq("key"), Some(1));
+    }
+    let state_bytes = server.synced.crdt.logical_state_bytes();
     let before = server
         .synced
         .crdt
@@ -181,7 +191,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
     let checkpoints = server.synced.checkpoints.clone();
     pushed.state = DatatypeState::Subscribed;
     pushed.transactions = vec![
-        transaction(&pushed.cuid, 2, operation(10)),
+        transaction(&pushed.cuid, 2, operation(next)),
         transaction(&pushed.cuid, 3, operation(20)),
     ];
     let mut invalid = Operation::new_snapshot(Vec::new().into_boxed_slice());
@@ -200,6 +210,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
             .unwrap(),
         before
     );
+    assert_eq!(server.synced.crdt.logical_state_bytes(), state_bytes);
     assert_eq!(server.synced.history, history);
     assert_eq!(server.synced.sseq_history_pruned, 0);
     assert_eq!(server.synced.checkpoints, checkpoints);
@@ -1172,6 +1183,16 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
             PushPullError::CollectionPolicyViolation(detail) if detail.contains(expected_detail)
         ));
     }
+    // A later policy rejection also undoes earlier accepted changes in the same Push.
+    pushed.transactions = vec![
+        transaction(&pushed.cuid, 3, put("other", 90)),
+        transaction(&pushed.cuid, 4, put("new", 1)),
+    ];
+    let rejected = server.process(&pushed, false).unwrap().error.unwrap();
+    assert!(matches!(
+        rejected,
+        PushPullError::CollectionPolicyViolation(detail) if detail.contains("max_state_bytes")
+    ));
     let synced = &server.synced;
     assert_eq!(
         synced

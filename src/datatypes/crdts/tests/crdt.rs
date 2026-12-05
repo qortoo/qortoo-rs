@@ -48,7 +48,7 @@ fn can_report_unsupported_operations_with_a_shared_message() {
 }
 
 #[test]
-fn can_fork_a_variable_batch_without_copying_or_mutating_its_payload() {
+fn can_restore_remote_variable_value_and_timestamp_without_copying_payload() {
     let mut source = Crdt::new(DataType::Variable);
     let cuid = Cuid::try_from("0000000000000001").unwrap();
     let mut operation = Operation::new_variable_set(br#""initial""#.to_vec().into_boxed_slice());
@@ -56,23 +56,21 @@ fn can_fork_a_variable_batch_without_copying_or_mutating_its_payload() {
     source
         .execute_remote_operation(&OperationContext::try_new(&operation, &cuid, None).unwrap())
         .unwrap();
-    let mut candidate = source.fork_for_batch();
     let original = source.as_variable().unwrap();
-    let forked = candidate.as_variable().unwrap();
-    assert!(Arc::ptr_eq(
-        &original.shared_value(),
-        &forked.shared_value()
-    ));
-    assert_eq!(original.timestamp(), forked.timestamp());
+    let payload = original.shared_value();
+    let timestamp = original.timestamp().clone();
 
     let mut update = Operation::new_variable_set(br#""changed""#.to_vec().into_boxed_slice());
     update.set_lamport(2);
-    candidate
-        .execute_remote_operation(&OperationContext::try_new(&update, &cuid, None).unwrap())
-        .unwrap();
-    assert_eq!(source.as_variable().unwrap().value(), br#""initial""#);
-    assert_eq!(source.as_variable().unwrap().timestamp().lamport(), 1);
-    assert_eq!(candidate.as_variable().unwrap().value(), br#""changed""#);
+    let context = OperationContext::try_new(&update, &cuid, None).unwrap();
+    let undo = source.execute_remote_operation(&context).unwrap().unwrap();
+    assert_eq!(source.as_variable().unwrap().value(), br#""changed""#);
+    assert!(source.execute_remote_operation(&context).unwrap().is_none());
+
+    source.apply_rollback_action(undo).unwrap();
+    let restored = source.as_variable().unwrap();
+    assert!(Arc::ptr_eq(&payload, &restored.shared_value()));
+    assert_eq!(restored.timestamp(), &timestamp);
 }
 
 #[test]

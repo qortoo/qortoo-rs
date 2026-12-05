@@ -197,15 +197,22 @@ impl Map {
     /// Returns a JSON object with the entries present at the time of the read.
     ///
     /// An empty map returns an empty object. The object contains the decoded
-    /// values. To obtain the original JSON bytes for an entry, use [`get_raw`](Self::get_raw).
+    /// values. Key order follows the `serde_json` configuration and can vary when
+    /// its `preserve_order` feature is enabled. Call `sort_keys()` on the returned
+    /// object when you need ascending key order.
+    /// To obtain the original JSON bytes for an entry, use [`get_raw`](Self::get_raw).
     ///
     /// # Errors
     ///
     /// Returns [`DatatypeError::ValueConversion`] if a stored raw value cannot
     /// be decoded as a [`Value`].
     pub fn to_json(&self) -> Result<Value, DatatypeError> {
-        let snapshot = self.read(MapCrdt::fork_for_batch);
-        snapshot.to_json()
+        let entries = self.read(MapCrdt::shared_live_entries);
+        let mut object = serde_json::Map::new();
+        for (key, value) in entries {
+            object.insert(key.to_string(), decode_json_value(&value)?);
+        }
+        Ok(Value::Object(object))
     }
 
     fn read<R>(&self, read: impl FnOnce(&MapCrdt) -> R) -> R {

@@ -190,7 +190,7 @@ mod tests_push_handlers {
     use crate::{
         Client, DataType, Datatype, DatatypeState, SnapshotLimits,
         datatypes::{
-            common::new_attribute, mutable::MutableDatatype, pull_handler::PullHandler,
+            Crdt, common::new_attribute, mutable::MutableDatatype, pull_handler::PullHandler,
             push_buffer::PushBuffer,
         },
         operations::{Operation, transaction::Transaction},
@@ -431,7 +431,7 @@ mod tests_push_handlers {
             .apply()
             .unwrap();
 
-        let retained = mutable.crdt.as_map().unwrap().fork_for_batch();
+        let retained = mutable.crdt.as_map().unwrap().clone();
         assert_eq!(retained.tombstone_sseq("k"), Some(1));
 
         let mut failed = response(&mutable, CheckPoint::new(1, 0));
@@ -497,7 +497,7 @@ mod tests_push_handlers {
         assert_eq!(map.tombstone_sseq("k"), None);
         assert_eq!(map.tombstone_sseq("keep"), Some(2));
 
-        let after_collection = map.fork_for_batch();
+        let after_collection = map.clone();
         PullHandler::new(&last, &mut mutable, 0, false)
             .apply()
             .unwrap();
@@ -527,7 +527,7 @@ mod tests_push_handlers {
         let put = || Operation::new_map_put("zz".into(), b"1".as_slice().into());
         mutable.execute_local_operation(put()).unwrap();
         mutable.end_transaction(None, true).unwrap();
-        let mut server = mutable.crdt.fork_for_batch();
+        let mut server = Crdt::Map(mutable.crdt.as_map().unwrap().clone());
         mutable
             .execute_local_operation(Operation::new_map_remove("zz".into()))
             .unwrap();
@@ -557,7 +557,7 @@ mod tests_push_handlers {
             .unwrap();
         let previous_id = mutable.op_id.clone();
         let previous_duid = mutable.attr.get_duid();
-        let previous_map = mutable.crdt.fork_for_batch();
+        let previous_map = mutable.crdt.as_map().unwrap().clone();
         let snapshot = |sseq, clock, data| {
             let mut tx = Transaction::new(&Cuid::new_nil(), 0);
             tx.sseq = sseq;
@@ -594,7 +594,7 @@ mod tests_push_handlers {
                     .apply()
                     .is_err()
             );
-            assert_eq!(mutable.crdt.as_map(), previous_map.as_map());
+            assert_eq!(mutable.crdt.as_map(), Some(&previous_map));
             assert_eq!(mutable.attr.get_duid(), previous_duid);
             assert_eq!(mutable.op_id, previous_id);
             assert_eq!(mutable.checkpoint, CheckPoint::default());

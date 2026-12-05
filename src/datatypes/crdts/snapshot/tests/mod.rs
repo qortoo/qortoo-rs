@@ -203,8 +203,10 @@ fn can_match_frozen_map_wire_fixtures() {
     for &(id, count, bytes) in fixtures {
         if let Some(codec) = Codec::from_id(id) {
             let state = fixture(count);
-            let mut accepted = state.fork_for_batch();
-            for (index, (key, node)) in state.entries.iter().enumerate() {
+            let mut accepted = state.clone();
+            let mut entries: Vec<_> = state.entries.iter().collect();
+            entries.sort_unstable_by_key(|(key, _)| *key);
+            for (index, (key, node)) in entries.into_iter().enumerate() {
                 if node.v.is_none() {
                     accepted.entries.get_mut(key).unwrap().tombstone_sseq = Some(index as u64 + 1);
                 }
@@ -639,7 +641,7 @@ fn can_encode_a_map_with_tombstones_at_exact_snapshot_byte_limits() {
         let raw_len = map.encode_raw(codec).unwrap().len();
         for compression in [0, 1].into_iter().filter_map(SnapshotCompression::from_id) {
             let options = SnapshotWriteOptions { codec, compression };
-            let state = Crdt::Map(map.fork_for_batch());
+            let state = Crdt::Map(map.clone());
             let frame = state.serialize(options, Limits::UNLIMITED).unwrap();
             let limits = Limits {
                 max_frame_bytes: frame.len(),

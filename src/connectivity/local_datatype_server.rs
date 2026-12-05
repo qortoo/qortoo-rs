@@ -123,35 +123,39 @@ impl SyncedState {
             return Ok(false);
         }
 
-        // Publish state and progress only after the entire new batch applies successfully.
-        let mut crdt = self.crdt.fork_for_batch();
+        // The resource write lock keeps tentative CRDT changes private until the batch ends.
         let mut lamport = self.lamport;
         let mut sseq = self.sseq_at_server;
         let mut cseq = previous_cseq;
         let mut transactions = Vec::new();
-        for tx in incoming {
-            if tx.cuid != pushed.cuid
-                || cseq.checked_add(1) != Some(tx.cseq)
-                || tx.operations.is_empty()
-            {
-                return Err(PushPullError::ProtocolViolation(
-                    msg::INVALID_TRANSACTION.into(),
-                ));
+        self.crdt.with_remote_batch(|batch| {
+            for tx in incoming {
+                if tx.cuid != pushed.cuid
+                    || cseq.checked_add(1) != Some(tx.cseq)
+                    || tx.operations.is_empty()
+                {
+                    return Err(PushPullError::ProtocolViolation(
+                        msg::INVALID_TRANSACTION.into(),
+                    ));
+                }
+                self.config.validate_transaction_writes(tx)?;
+                sseq = sseq.checked_add(1).ok_or_else(|| {
+                    PushPullError::ServerInternalError(msg::SERVER_SEQUENCE_EXHAUSTED.into())
+                })?;
+                let mut owned_tx: Transaction = (**tx).clone();
+                owned_tx.sseq = sseq;
+                let before = self.config.state_size_before(batch.crdt());
+                batch
+                    .execute_remote_transaction(&owned_tx, &mut lamport)
+                    .map_err(|e| PushPullError::ProtocolViolation(e.to_string()))?;
+                self.config.validate_state_change(before, batch.crdt())?;
+                transactions.push(Arc::new(owned_tx));
+                cseq = tx.cseq;
             }
-            self.config.validate_transaction_writes(tx)?;
-            sseq = sseq.checked_add(1).ok_or_else(|| {
-                PushPullError::ServerInternalError(msg::SERVER_SEQUENCE_EXHAUSTED.into())
-            })?;
-            let mut owned_tx: Transaction = (**tx).clone();
-            owned_tx.sseq = sseq;
-            let before = self.config.state_size_before(&crdt);
-            crdt.execute_remote_transaction(&owned_tx, &mut lamport)
-                .map_err(|e| PushPullError::ProtocolViolation(e.to_string()))?;
-            self.config.validate_state_change(before, &crdt)?;
-            transactions.push(Arc::new(owned_tx));
-            cseq = tx.cseq;
-        }
-        self.crdt = crdt;
+            Ok(())
+        })?;
+
+        // Publish progress only after the entire batch applies successfully.
         self.lamport = lamport;
         self.sseq_at_server = sseq;
         self.history.extend(transactions);
