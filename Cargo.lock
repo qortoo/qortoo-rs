@@ -2026,6 +2026,7 @@ dependencies = [
  "opentelemetry_sdk",
  "qortoo",
  "rstest",
+ "serde_json",
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",

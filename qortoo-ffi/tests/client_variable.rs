@@ -18,10 +18,10 @@ use qortoo_ffi::{
     qortoo_datatype_get_server_version, qortoo_datatype_get_state,
     qortoo_datatype_get_synced_client_version, qortoo_datatype_get_type,
     qortoo_datatype_set_handler, qortoo_datatype_sync, qortoo_datatype_sync_with_context,
-    qortoo_datatype_unset_handler, qortoo_datatype_unsubscribe, qortoo_owned_bytes_free,
-    qortoo_variable_as_datatype, qortoo_variable_create, qortoo_variable_free,
-    qortoo_variable_get_raw, qortoo_variable_set_raw, qortoo_variable_subscribe,
-    qortoo_variable_subscribe_or_create, qortoo_variable_transaction,
+    qortoo_datatype_to_json, qortoo_datatype_unset_handler, qortoo_datatype_unsubscribe,
+    qortoo_owned_bytes_free, qortoo_variable_as_datatype, qortoo_variable_create,
+    qortoo_variable_free, qortoo_variable_get_raw, qortoo_variable_set_raw,
+    qortoo_variable_subscribe, qortoo_variable_subscribe_or_create, qortoo_variable_transaction,
     qortoo_variable_transaction_with_context,
 };
 use rstest::rstest;
@@ -89,6 +89,45 @@ fn create_variable(client: &ClientGuard, key_prefix: &str) -> VariableGuard {
     assert_ok(&mut err, "variable creation");
     assert!(!variable.is_null());
     VariableGuard(variable)
+}
+
+#[test]
+fn can_release_shared_json_bytes_after_freeing_the_datatype() {
+    let client = new_client();
+    let variable = create_variable(&client, "json");
+    set_raw(variable.0, " [ \"한글\", null ] ");
+
+    let mut out = empty_owned_bytes();
+    let mut err = new_err();
+    unsafe { qortoo_datatype_to_json(qortoo_variable_as_datatype(variable.0), &mut out, &mut err) };
+    assert_ok(&mut err, "to_json");
+    drop(variable);
+    assert_eq!(take_owned_bytes(out), "[\"한글\",null]");
+}
+
+#[test]
+fn can_report_shared_json_errors_without_returning_a_buffer() {
+    let client = new_client();
+    let variable = create_variable(&client, "json");
+    let datatype = unsafe { qortoo_variable_as_datatype(variable.0) };
+    let mut out = empty_owned_bytes();
+    let mut err = new_err();
+
+    out.len = 42;
+    unsafe { qortoo_datatype_to_json(ptr::null(), &mut out, &mut err) };
+    assert_err(&mut err, QORTOO_ERR_INVALID_ARGUMENT, "null datatype");
+    assert!(out.data.is_null());
+    assert_eq!(out.len, 0);
+
+    unsafe { qortoo_datatype_to_json(datatype, ptr::null_mut(), &mut err) };
+    assert_err(&mut err, QORTOO_ERR_INVALID_ARGUMENT, "null JSON output");
+
+    set_raw(variable.0, "1e400");
+    out.len = 42;
+    unsafe { qortoo_datatype_to_json(datatype, &mut out, &mut err) };
+    assert_err(&mut err, 214, "JSON value conversion");
+    assert!(out.data.is_null());
+    assert_eq!(out.len, 0);
 }
 
 #[test]

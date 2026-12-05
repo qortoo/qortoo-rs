@@ -6,12 +6,14 @@ use std::{
     thread::{self, ThreadId},
 };
 
-use parking_lot::{MutexGuard, RwLock};
+use parking_lot::{MappedRwLockReadGuard, MutexGuard, RwLock, RwLockReadGuard};
+use serde_json::Value;
 use tracing::{Span, info_span, instrument};
 
 use crate::{
     DataType, DatatypeHandler, DatatypeState, IntoString,
     datatypes::{
+        Crdt,
         common::{Attribute, ReturnType, internal_datatype_instrument},
         core::DatatypeCore,
         datatype::Datatype,
@@ -26,6 +28,7 @@ use crate::{
     },
     observability::trace::add_span_event,
     operations::Operation,
+    utils::json::decode_json_value,
 };
 
 #[derive(Debug, Default)]
@@ -141,8 +144,31 @@ impl Datatype for TransactionalDatatype {
         self.core.mutable.read().get_state()
     }
 
+    internal_datatype_instrument! {
+    "to_json",
+    fn to_json(&self) -> Result<Value, DatatypeError> {
+        let crdt = self.read_crdt();
+        match &*crdt {
+            Crdt::Counter(counter) => Ok(Value::from(counter.value())),
+            Crdt::Variable(variable) => {
+                let value = variable.shared_value();
+                drop(crdt);
+                decode_json_value(&value)
+            }
+            Crdt::Map(map) => {
+                let entries = map.shared_live_entries();
+                drop(crdt);
+                let mut object = serde_json::Map::new();
+                for (key, value) in entries {
+                    object.insert(key.to_string(), decode_json_value(&value)?);
+                }
+                Ok(Value::Object(object))
+            }
+        }
+    }}
+
     fn get_state_bytes(&self) -> u64 {
-        self.core.mutable.read().crdt.logical_state_bytes()
+        self.read_crdt().logical_state_bytes()
     }
 
     fn get_server_version(&self) -> u64 {
@@ -211,6 +237,11 @@ impl TransactionalDatatype {
             event_loop.run(arc_td.get_wired_datatype());
         });
         arc_td
+    }
+
+    /// Borrows the CRDT under the datatype read lock.
+    pub(crate) fn read_crdt(&self) -> MappedRwLockReadGuard<'_, Crdt> {
+        RwLockReadGuard::map(self.core.mutable.read(), |mutable| &mutable.crdt)
     }
 
     fn get_wired_datatype(&self) -> Arc<WiredDatatype> {

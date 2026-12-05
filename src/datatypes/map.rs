@@ -108,13 +108,13 @@ impl Map {
     ///
     /// Returns [`DatatypeError::ValueConversion`] if a present value cannot be decoded as `T`.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, DatatypeError> {
-        let value = self.read(|crdt| crdt.shared_value(key));
+        let value = self.read_map(|crdt| crdt.shared_value(key));
         value.as_deref().map(decode_json_value).transpose()
     }
 
     /// Returns a copy of the stored JSON bytes, or `None` if the key is absent.
     pub fn get_raw(&self, key: &str) -> Option<Box<[u8]>> {
-        self.read(|crdt| crdt.shared_value(key))
+        self.read_map(|crdt| crdt.shared_value(key))
             .as_deref()
             .map(Box::from)
     }
@@ -181,7 +181,7 @@ impl Map {
 
     /// Returns the number of keys with a value, including JSON `null` values.
     pub fn len(&self) -> usize {
-        self.read(MapCrdt::len)
+        self.read_map(MapCrdt::len)
     }
 
     /// Returns `true` when no keys have a value.
@@ -191,38 +191,12 @@ impl Map {
 
     /// Returns whether the key is present, including when its value is JSON `null`.
     pub fn contains_key(&self, key: &str) -> bool {
-        self.read(|crdt| crdt.contains_key(key))
+        self.read_map(|crdt| crdt.contains_key(key))
     }
 
-    /// Returns a JSON object with the entries present at the time of the read.
-    ///
-    /// An empty map returns an empty object. The object contains the decoded
-    /// values. Key order follows the `serde_json` configuration and can vary when
-    /// its `preserve_order` feature is enabled. Call `sort_keys()` on the returned
-    /// object when you need ascending key order.
-    /// To obtain the original JSON bytes for an entry, use [`get_raw`](Self::get_raw).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DatatypeError::ValueConversion`] if a stored raw value cannot
-    /// be decoded as a [`Value`].
-    pub fn to_json(&self) -> Result<Value, DatatypeError> {
-        let entries = self.read(MapCrdt::shared_live_entries);
-        let mut object = serde_json::Map::new();
-        for (key, value) in entries {
-            object.insert(key.to_string(), decode_json_value(&value)?);
-        }
-        Ok(Value::Object(object))
-    }
-
-    fn read<R>(&self, read: impl FnOnce(&MapCrdt) -> R) -> R {
-        let mutable = self.datatype.core.mutable.read();
-        read(
-            mutable
-                .crdt
-                .as_map()
-                .expect("map datatype must contain a map crdt"),
-        )
+    fn read_map<R>(&self, read: impl FnOnce(&MapCrdt) -> R) -> R {
+        let crdt = self.get_core().read_crdt();
+        read(crdt.as_map().expect("map datatype must contain a map crdt"))
     }
 
     datatype_instrument! {

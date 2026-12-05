@@ -14,14 +14,19 @@ LocalConnectivity removes a tombstone once its sequence falls within the server'
 Subscribed clients apply the same rule after processing the final Pull page.
 
 ```rust
+use qortoo::Datatype;
+
 let map = client.subscribe_or_create_datatype("settings").build_map()?;
 map.put("theme", "dark")?;
 assert_eq!(map.get::<String>("theme")?.as_deref(), Some("dark"));
+assert_eq!(map.to_json()?, serde_json::json!({"theme": "dark"}));
 ```
 
 `put` and `remove` return the previous value as an `Option<serde_json::Value>`.
 `put_raw`, `get_raw`, and `remove_raw` preserve the original JSON bytes.
-`len`, `is_empty`, `contains_key`, and `to_json` report only live entries.
+`len`, `is_empty`, and `contains_key` report only live entries.
+`Datatype::to_json()` returns the live entries as a JSON object. Use `get_raw` to
+read an entry's original JSON bytes.
 `Datatype::get_state_bytes()` includes both live entries and tombstones. Each entry
 contributes its UTF-8 key length plus 42 metadata bytes. A live entry also contributes
 its stored JSON byte length. The result includes pending local writes.
@@ -40,7 +45,7 @@ when matching exhaustively on `DatatypeSet`.
 | Winning entry | The entry with the greatest timestamp for one key |
 
 Entries use a hash map with average constant-time key lookup and updates. Keys and
-payloads are immutable and shared. `to_json()` captures the live key and payload handles
+payloads are immutable and shared. `Datatype::to_json()` captures the live key and payload handles
 under the read lock, then decodes the values after releasing the lock. The output
 follows the `serde_json` key order. Call `sort_keys()` on the returned object to
 require ascending key order.

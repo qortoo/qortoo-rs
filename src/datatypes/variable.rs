@@ -146,13 +146,10 @@ impl Variable {
         Box::from(&*self.shared_value())
     }
 
-    /// Clones the stored JSON bytes out from under the datatype read lock.
+    /// Shares the stored JSON bytes so callers can decode them after releasing the read lock.
     fn shared_value(&self) -> Arc<[u8]> {
-        self.datatype
-            .core
-            .mutable
-            .read()
-            .crdt
+        self.get_core()
+            .read_crdt()
             .as_variable()
             .expect("variable datatype must contain a variable crdt")
             .shared_value()

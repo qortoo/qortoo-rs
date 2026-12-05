@@ -19,6 +19,7 @@ crate-type = ["staticlib", "rlib"]
 # `observability`: the Go side cannot install a Rust `tracing` subscriber or a `metrics`
 # recorder, so this crate drives the core's opt-in installation on its behalf.
 qortoo = { path = "..", features = ["observability"] }
+serde_json = "^1.0.154"
 
 # Only what the C ABI adapter itself needs: the entry spans it opens and the W3C
 # trace-context bridge. The pipelines live in the core.

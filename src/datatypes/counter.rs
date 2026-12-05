@@ -96,9 +96,8 @@ impl Counter {
 
     /// Returns the current local counter value.
     pub fn get_value(&self) -> i64 {
-        let mutable = self.datatype.core.mutable.read();
-        mutable
-            .crdt
+        self.get_core()
+            .read_crdt()
             .as_counter()
             .expect("counter datatype must contain a counter crdt")
             .value()
