@@ -26,6 +26,7 @@ qortoo_datatype_get_type
 qortoo_datatype_set_handler
 qortoo_datatype_sync
 qortoo_datatype_sync_with_context
+qortoo_datatype_to_json
 qortoo_datatype_unset_handler
 qortoo_datatype_unsubscribe
 qortoo_local_connectivity_free

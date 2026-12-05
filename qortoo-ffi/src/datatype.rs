@@ -1,8 +1,8 @@
 //! Datatype-agnostic FFI plumbing shared by every concrete datatype handle.
 //!
 //! Operations that do not depend on which datatype they act on — synchronization,
-//! metadata, and handlers — are exported once here as `qortoo_datatype_*` over the
-//! shared [`QortooDatatype`] handle. Every concrete handle owns one as a field, and
+//! metadata, JSON reads, and handlers — are exported once as `qortoo_datatype_*` over
+//! the shared [`QortooDatatype`] handle. Every concrete handle owns one as a field, and
 //! `qortoo_<type>_as_datatype` borrows it, so a binding writes those operations once
 //! rather than once per datatype. Release stays per-type: the allocation is the
 //! concrete handle, so freeing it must name the type that was allocated.
@@ -26,9 +26,12 @@ use crate::{
         ForeignHandlerCtx, QortooOnErrorCallback, QortooOnStateChangeCallback,
         QortooUserdataDropCallback, make_foreign_handler,
     },
-    messages::ffi as msg,
+    messages::{ffi as msg, value as value_msg},
     observability::with_remote_parent,
-    util::{cstr_arg, ffi_guard, to_owned_c_string},
+    util::{
+        QortooOwnedBytes, cstr_arg, ffi_guard, init_owned_out, into_owned_bytes, require_owned_out,
+        to_owned_c_string,
+    },
 };
 
 /// Options applied when building a datatype. A zeroed struct (or a null pointer where
@@ -329,6 +332,42 @@ pub unsafe extern "C" fn qortoo_datatype_get_synced_client_version(
     unsafe { datatype.as_ref() }
         .map(|d| d.datatype().get_synced_client_version())
         .unwrap_or(0)
+}
+
+/// Writes the current local value as UTF-8 JSON to `value_out` without synchronizing.
+/// Counter returns an integer, Variable its stored JSON value, and Map an object
+/// with its live entries. Object key order and original JSON formatting are unspecified.
+/// Release the output once with `qortoo_owned_bytes_free`.
+///
+/// On error the output stays `{NULL, 0}`. A null `datatype` or `value_out` yields
+/// `QORTOO_ERR_INVALID_ARGUMENT`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qortoo_datatype_to_json(
+    datatype: *const QortooDatatype,
+    value_out: *mut QortooOwnedBytes,
+    err_out: *mut QortooError,
+) {
+    unsafe {
+        clear_err(err_out);
+        init_owned_out(value_out);
+        ffi_guard(err_out, (), || {
+            let Some(shared) = shared_ref(datatype, err_out) else {
+                return;
+            };
+            let Some(value_out) = require_owned_out(value_out, "value_out", err_out) else {
+                return;
+            };
+            let result = shared.to_json().and_then(|value| {
+                serde_json::to_vec(&value).map_err(|error| {
+                    DatatypeError::ValueConversion(value_msg::conversion(value_msg::ENCODE, error))
+                })
+            });
+            report_datatype_result(
+                result.map(|bytes| *value_out = into_owned_bytes(bytes)),
+                err_out,
+            );
+        })
+    }
 }
 
 /// Blocking push/pull synchronization with the connectivity backend.

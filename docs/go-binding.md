@@ -99,6 +99,12 @@ empty keys and embedded NUL bytes. On success a missing entry leaves the output
 at `{NULL, 0}`. A stored JSON null returns an owned buffer containing `null`.
 Every returned buffer is released with `qortoo_owned_bytes_free`.
 
+ABI 1.3 adds `qortoo_datatype_to_json` on the shared handle. It serializes the current
+local value as UTF-8 JSON without synchronizing. Counter returns a signed integer,
+Variable its JSON value, and Map an object containing live entries, including JSON nulls.
+The output is caller-owned, and JSON formatting and object key order may vary. On error,
+the output is `{NULL, 0}` and `err_out` carries the error code.
+
 **Foreign userdata is released exactly once, on every path, including failure.** A handler or
 transaction registration carries userdata as a plain integer the binding chose, never a pointer
 Rust owns, together with a drop callback the binding supplies. Rust calls that drop callback

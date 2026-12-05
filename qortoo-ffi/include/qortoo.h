@@ -69,8 +69,9 @@
  *   the per-type copy of each.
  * - 1: separate client construction and registration.
  * - 2: Map handles, raw JSON operations, and transactions.
+ * - 3: JSON reads through the shared datatype handle.
  */
-#define QORTOO_ABI_VERSION_MINOR 2
+#define QORTOO_ABI_VERSION_MINOR 3
 
 /**
  * Opaque handle to a `qortoo::Client`.
@@ -432,6 +433,19 @@ uint64_t qortoo_datatype_get_client_version(const struct QortooDatatype *datatyp
  * Returns the last synchronized client version.
  */
 uint64_t qortoo_datatype_get_synced_client_version(const struct QortooDatatype *datatype);
+
+/**
+ * Writes the current local value as UTF-8 JSON to `value_out` without synchronizing.
+ * Counter returns an integer, Variable its stored JSON value, and Map an object
+ * with its live entries. Object key order and original JSON formatting are unspecified.
+ * Release the output once with `qortoo_owned_bytes_free`.
+ *
+ * On error the output stays `{NULL, 0}`. A null `datatype` or `value_out` yields
+ * `QORTOO_ERR_INVALID_ARGUMENT`.
+ */
+void qortoo_datatype_to_json(const struct QortooDatatype *datatype,
+                             struct QortooOwnedBytes *value_out,
+                             struct QortooError *err_out);
 
 /**
  * Blocking push/pull synchronization with the connectivity backend.

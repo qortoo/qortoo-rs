@@ -1,9 +1,11 @@
+use serde_json::Value;
+
 use crate::{
     DataType, DatatypeError, DatatypeState,
     datatypes::{handler::DatatypeHandler, transactional::TransactionalDatatype},
 };
 
-/// Shared metadata, lifecycle, synchronization, and handler methods for
+/// Shared value, metadata, lifecycle, synchronization, and handler methods for
 /// [`Counter`](crate::Counter), [`Variable`](crate::Variable), and [`Map`](crate::Map).
 ///
 /// Cloning a handle shares the same local value and lifecycle state. Value
@@ -23,6 +25,7 @@ use crate::{
 /// assert_eq!(map.get_key(), "settings");
 /// assert_eq!(map.get_type(), DataType::Map);
 /// assert_eq!(map.get_state_bytes(), 0);
+/// assert_eq!(Datatype::to_json(&map).unwrap(), serde_json::json!({}));
 /// ```
 pub trait Datatype {
     /// Returns the key that identifies this datatype within its collection.
@@ -31,6 +34,19 @@ pub trait Datatype {
     fn get_type(&self) -> DataType;
     /// Returns the current lifecycle state.
     fn get_state(&self) -> DatatypeState;
+    /// Returns the current local value as JSON without synchronizing.
+    ///
+    /// Counter returns a signed integer. Variable returns its stored JSON value.
+    /// Map returns an object containing its live entries, including entries whose
+    /// value is JSON null. Like other reads, this can observe pending local changes
+    /// and provisional changes during an active transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DatatypeError::ValueConversion`] if a Variable or Map value
+    /// cannot be decoded as [`Value`].
+    fn to_json(&self) -> Result<Value, DatatypeError>;
+
     /// Returns the logical size in bytes of the current local CRDT state.
     ///
     /// Includes pending local changes and provisional changes during an active
@@ -139,6 +155,10 @@ where
 
     fn get_state(&self) -> DatatypeState {
         self.get_core().get_state()
+    }
+
+    fn to_json(&self) -> Result<Value, DatatypeError> {
+        self.get_core().to_json()
     }
 
     fn get_state_bytes(&self) -> u64 {
