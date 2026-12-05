@@ -1,42 +1,26 @@
 use std::{
+    collections::{HashMap, hash_map::Entry},
     fmt::{Debug, Display, Formatter},
     sync::Arc,
 };
-
-use rpds::RedBlackTreeMapSync;
 
 use super::{LocalOperationOutcome, RollbackAction, crdt::GarbageCollect, timed_node::TimedNode};
 use crate::{
     DatatypeError,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
-    operations::{
-        body::{OperationBody, OperationBodyProperties},
-        transaction::Transaction,
-    },
+    operations::transaction::Transaction,
     types::{operation_context::OperationContext, timestamp::Timestamp},
-    utils::json::decode_json_value,
 };
 
-#[derive(PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Clone))]
 pub struct MapCrdt {
-    pub(super) entries: RedBlackTreeMapSync<Arc<str>, TimedNode>,
+    pub(super) entries: HashMap<Arc<str>, TimedNode>,
     pub(super) live_count: usize,
     pub(super) tombstone_count: usize,
     pub(super) tombstone_bytes: u64,
     logical_bytes: u64,
-}
-
-impl Default for MapCrdt {
-    fn default() -> Self {
-        Self {
-            entries: RedBlackTreeMapSync::new_sync(),
-            live_count: 0,
-            tombstone_count: 0,
-            tombstone_bytes: 0,
-            logical_bytes: 0,
-        }
-    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -55,16 +39,6 @@ impl Debug for MapRollbackAction {
 }
 
 impl MapCrdt {
-    pub(crate) fn fork_for_batch(&self) -> Self {
-        Self {
-            entries: self.entries.clone(),
-            live_count: self.live_count,
-            tombstone_count: self.tombstone_count,
-            tombstone_bytes: self.tombstone_bytes,
-            logical_bytes: self.logical_bytes,
-        }
-    }
-
     pub(crate) fn len(&self) -> usize {
         self.live_count
     }
@@ -77,14 +51,14 @@ impl MapCrdt {
         self.entries.get(key).is_some_and(|entry| entry.v.is_some())
     }
 
-    pub(crate) fn to_json(&self) -> Result<serde_json::Value, DatatypeError> {
-        let mut object = serde_json::Map::new();
-        for (key, entry) in self.entries.iter() {
-            if let Some(value) = &entry.v {
-                object.insert(key.to_string(), decode_json_value(value)?);
-            }
-        }
-        Ok(serde_json::Value::Object(object))
+    pub(crate) fn shared_live_entries(&self) -> Vec<(Arc<str>, Arc<[u8]>)> {
+        let mut entries = Vec::with_capacity(self.live_count);
+        entries.extend(
+            self.entries.iter().filter_map(|(key, entry)| {
+                entry.v.as_ref().map(|value| (key.clone(), value.clone()))
+            }),
+        );
+        entries
     }
 
     #[cfg(test)]
@@ -101,25 +75,13 @@ impl MapCrdt {
         key: Arc<str>,
         next: Option<TimedNode>,
     ) -> Result<Option<TimedNode>, DatatypeError> {
-        let previous = self.entries.get(key.as_ref()).cloned();
-        self.update_entry_stats(&key, previous.as_ref(), next.as_ref())?;
-
-        if let Some(entry) = next {
-            self.entries.insert_mut(key, entry);
-        } else {
-            self.entries.remove_mut(key.as_ref());
-        }
-        Ok(previous)
-    }
-
-    fn update_entry_stats(
-        &mut self,
-        key: &str,
-        previous: Option<&TimedNode>,
-        next: Option<&TimedNode>,
-    ) -> Result<(), DatatypeError> {
-        let previous_bytes = Self::entry_logical_bytes(key, previous)?;
-        let next_bytes = Self::entry_logical_bytes(key, next)?;
+        let slot = self.entries.entry(key);
+        let previous = match &slot {
+            Entry::Occupied(slot) => Some(slot.get()),
+            Entry::Vacant(_) => None,
+        };
+        let previous_bytes = Self::entry_logical_bytes(slot.key(), previous)?;
+        let next_bytes = Self::entry_logical_bytes(slot.key(), next.as_ref())?;
         let logical_bytes = self
             .logical_bytes
             .checked_sub(previous_bytes)
@@ -135,7 +97,7 @@ impl MapCrdt {
                 self.tombstone_bytes -= previous_bytes;
             }
         }
-        if let Some(entry) = next {
+        if let Some(entry) = &next {
             if entry.v.is_some() {
                 self.live_count += 1;
             } else {
@@ -144,7 +106,16 @@ impl MapCrdt {
             }
         }
         self.logical_bytes = logical_bytes;
-        Ok(())
+
+        Ok(match (slot, next) {
+            (Entry::Occupied(mut slot), Some(entry)) => Some(slot.insert(entry)),
+            (Entry::Occupied(slot), None) => Some(slot.remove()),
+            (Entry::Vacant(slot), Some(entry)) => {
+                slot.insert(entry);
+                None
+            }
+            (Entry::Vacant(_), None) => None,
+        })
     }
 
     fn entry_logical_bytes(key: &str, entry: Option<&TimedNode>) -> Result<u64, DatatypeError> {
@@ -161,22 +132,20 @@ impl MapCrdt {
         &mut self,
         context: &OperationContext<'_>,
     ) -> Result<LocalOperationOutcome, DatatypeError> {
-        let (key, _) = context.map_input()?;
-        if context.body().tombstone_key().is_some() && self.shared_value(key).is_none() {
+        let (key, value) = context.map_input()?;
+        let current = self.entries.get(key);
+        if value.is_none() && current.is_none_or(|entry| entry.v.is_none()) {
             return Ok(LocalOperationOutcome::NoOp {
                 return_value: ReturnType::Map(None),
             });
         }
-        if let Some(entry) = self.entries.get(key) {
+        if let Some(entry) = current {
             entry.validate_local_timestamp(context.timestamp())?;
         }
         let key: Arc<str> = key.into();
-        let previous = match context.body() {
-            OperationBody::MapPut(body) => {
-                self.put(key.clone(), body.value.as_ref(), context.timestamp())
-            }
-            OperationBody::MapRemove(_) => self.remove(key.clone(), context.timestamp(), None),
-            _ => return Err(execution_error(msg::UNSUPPORTED_OPERATION)),
+        let previous = match value {
+            Some(value) => self.put(key.clone(), value, context.timestamp()),
+            None => self.remove(key.clone(), context.timestamp(), None),
         }?;
         let previous_value = previous.as_ref().and_then(|entry| entry.v.clone());
         Ok(LocalOperationOutcome::new(
@@ -188,23 +157,22 @@ impl MapCrdt {
     pub(crate) fn execute_remote_operation(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<(), DatatypeError> {
+    ) -> Result<Option<RollbackAction>, DatatypeError> {
         let (key, value) = context.map_input()?;
         if let Some(entry) = self.entries.get(key) {
             if !context.should_apply_lww(&entry.ts, entry.v.as_deref(), value)? {
-                return Ok(());
+                return Ok(None);
             }
         }
-        match context.body() {
-            OperationBody::MapPut(body) => {
-                self.put(key.into(), body.value.as_ref(), context.timestamp())?;
-            }
-            OperationBody::MapRemove(_) => {
-                self.remove(key.into(), context.timestamp(), context.sseq)?;
-            }
-            _ => return Err(execution_error(msg::UNSUPPORTED_OPERATION)),
-        }
-        Ok(())
+        let key: Arc<str> = key.into();
+        let previous = match value {
+            Some(value) => self.put(key.clone(), value, context.timestamp()),
+            None => self.remove(key.clone(), context.timestamp(), context.sseq),
+        }?;
+        Ok(Some(RollbackAction::Map(MapRollbackAction {
+            key,
+            previous,
+        })))
     }
 
     #[cfg(test)]
@@ -273,13 +241,20 @@ impl GarbageCollect for MapCrdt {
         if self.tombstone_count == 0 || safe_sseq == 0 {
             return;
         }
-        // The persistent root keeps iteration valid while the current tree is updated.
-        for (key, entry) in self.entries.clone().iter() {
-            if entry.v.is_none() && entry.tombstone_sseq.is_some_and(|seq| seq <= safe_sseq) {
-                self.replace(key.clone(), None)
-                    .expect("removing an accounted entry can only decrease state size");
+        let mut removed_count = 0;
+        let mut removed_bytes = 0;
+        self.entries.retain(|key, entry| {
+            if entry.v.is_some() || entry.tombstone_sseq.is_none_or(|seq| seq > safe_sseq) {
+                return true;
             }
-        }
+            removed_count += 1;
+            removed_bytes += Self::entry_logical_bytes(key, Some(entry))
+                .expect("the removed entry is already accounted for");
+            false
+        });
+        self.tombstone_count -= removed_count;
+        self.tombstone_bytes -= removed_bytes;
+        self.logical_bytes -= removed_bytes;
     }
 }
 
@@ -317,7 +292,7 @@ mod tests {
             logical_bytes: u64::MAX,
             ..Default::default()
         };
-        let before = map.fork_for_batch();
+        let before = map.clone();
         let error = map
             .put("key".into(), b"null", &Timestamp::initial())
             .unwrap_err();

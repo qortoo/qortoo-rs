@@ -236,12 +236,13 @@ Datatype deletion is unsupported. A direct `Deleting` request to the local backe
 It does not execute attached transactions or change resource state, subscriptions, or
 registrations. This rejection does not implement a delete lifecycle.
 
-New transactions are executed in server order against an isolated O(1) fork of the backend CRDT.
-Only a completely valid request batch publishes the CRDT, clock, history, and acknowledgement
-progress. A failed batch leaves those fields unchanged; a failed creation does not publish a
-created resource. Transactions at or below the client sequence accepted before this request
-are ignored as retransmissions. The remaining transactions must have consecutive increasing
-client sequences; duplicates, backward sequences, or gaps reject the entire batch.
+New transactions are executed in server order under the resource write lock. The backend
+records how to undo each change and applies those records in reverse order if any transaction
+or collection policy check fails. It publishes the clock, history, and acknowledgement
+progress after the whole batch succeeds. A failed creation does not publish a resource.
+The backend ignores transactions at or below the previously accepted client sequence as
+retransmissions. The remaining transactions must have consecutive increasing client
+sequences. Duplicates, backward sequences, or gaps reject the entire batch.
 Responses continue to exclude the requesting client's own transactions.
 When a subscription ends, its client-sequence deduplication entry is removed after the final
 push is processed. A fresh subscription from the same client can therefore start its local
@@ -397,13 +398,9 @@ reverse-engineer which happened from an error string.
 **The backend owns subscription state.** A client's current value can contain unsent edits.
 Maintaining one accepted CRDT per backend resource provides consistent subscription snapshots
 without keeping a second CRDT per client, echoing self transactions, or replaying the entire
-history on each subscription. The backend pays one extra operation execution per accepted
-operation and keeps a temporary CRDT candidate while validating a new batch. It does not keep
-a client runtime or pre-serialize snapshot bytes on each write. CRDTs do not implement `Clone`;
-`fork_for_batch` explicitly copies scalar metadata and shares immutable payloads. Every added
-CRDT must implement this O(1) contract without copying its collections, including a deferred
-full copy on the first batch write. Variable tests check
-payload pointer sharing and that a candidate write leaves its source state unchanged.
+history on each subscription. During a Push, the backend holds one rollback record per
+changed operation. These records preserve prior values by sharing immutable payloads and
+are released when the batch ends.
 
 **A client is allowed to drop its own follow-up check, not the notification that caused it.**
 Queuing every follow-up would turn a burst of notifications into unbounded memory on the

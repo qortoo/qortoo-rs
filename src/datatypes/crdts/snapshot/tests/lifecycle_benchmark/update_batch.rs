@@ -73,14 +73,14 @@ pub(super) fn build_batch(
 }
 
 pub(super) fn replay(state: &mut Crdt, start_lamport: u64, batch: &[Transaction]) -> u64 {
-    let mut candidate = state.fork_for_batch();
     let mut lamport = start_lamport;
-    for tx in batch {
-        candidate
-            .execute_remote_transaction(tx, &mut lamport)
-            .unwrap();
-    }
-    *state = candidate;
+    state
+        .with_remote_batch(|batch_crdt| {
+            batch
+                .iter()
+                .try_for_each(|tx| batch_crdt.execute_remote_transaction(tx, &mut lamport))
+        })
+        .unwrap();
     lamport
 }
 
@@ -128,7 +128,7 @@ fn run(mode: MeasurementMode) {
     ];
     let mut scenarios = Vec::new();
     for (fixture, (batch, head)) in fixtures.into_iter().zip(&batches) {
-        let mut expected = Crdt::Map(fixture.source.fork_for_batch());
+        let mut expected = Crdt::Map(fixture.source.clone());
         assert_eq!(
             replay(&mut expected, fixture.head.lamport, batch),
             head.lamport
@@ -146,7 +146,7 @@ fn run(mode: MeasurementMode) {
                 output_head: *head,
                 batch,
                 input: fixture.source.encode_snapshot(options, limits).unwrap(),
-                expected: expected.fork_for_batch(),
+                expected: Crdt::Map(expected.as_map().unwrap().clone()),
                 options,
             });
         }

@@ -57,13 +57,6 @@ impl VariableCrdt {
         None
     }
 
-    pub(crate) fn fork_for_batch(&self) -> Self {
-        Self {
-            value: Arc::clone(&self.value),
-            timestamp: self.timestamp.clone(),
-        }
-    }
-
     pub(crate) fn value(&self) -> &[u8] {
         &self.value
     }
@@ -113,11 +106,16 @@ impl VariableCrdt {
     pub(crate) fn execute_remote_operation(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<(), DatatypeError> {
-        let value = context.variable_input()?;
-
-        self.apply_set(value, context)?;
-        Ok(())
+    ) -> Result<Option<RollbackAction>, DatatypeError> {
+        let action = match self.apply_set(context.variable_input()?, context)? {
+            VariableSetOutcome::Applied { previous } => {
+                Some(RollbackAction::Variable(VariableRollbackAction::Restore {
+                    previous,
+                }))
+            }
+            VariableSetOutcome::Unchanged => None,
+        };
+        Ok(action)
     }
 
     pub(crate) fn apply_rollback_action(

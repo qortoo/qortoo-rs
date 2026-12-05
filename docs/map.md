@@ -25,8 +25,7 @@ assert_eq!(map.get::<String>("theme")?.as_deref(), Some("dark"));
 `Datatype::get_state_bytes()` includes both live entries and tombstones. Each entry
 contributes its UTF-8 key length plus 42 metadata bytes. A live entry also contributes
 its stored JSON byte length. The result includes pending local writes.
-`to_json` captures a consistent root under the read lock and decodes it after releasing the
-lock. Use `transaction` and its callback handle to commit multiple writes together.
+Use `transaction` and its callback handle to commit multiple writes together.
 Datatype handlers receive a `DatatypeSet::Map` variant for Map events. Include this variant
 when matching exhaustively on `DatatypeSet`.
 
@@ -40,9 +39,11 @@ when matching exhaustively on `DatatypeSet`.
 | Absent entry | A key with neither a live value nor a tombstone |
 | Winning entry | The entry with the greatest timestamp for one key |
 
-Entries use a persistent `rpds::RedBlackTreeMapSync`: a batch fork shares its root in O(1),
-and writes copy only the search path rather than the entire collection. Keys and payloads
-are immutable `Arc` values. Counts and approval fields belong to each fork's state.
+Entries use a hash map with average constant-time key lookup and updates. Keys and
+payloads are immutable and shared. `to_json()` captures the live key and payload handles
+under the read lock, then decodes the values after releasing the lock. The output
+follows the `serde_json` key order. Call `sort_keys()` on the returned object to
+require ascending key order.
 
 ## Rules and Guarantees
 
@@ -88,9 +89,10 @@ tombstones. See [collection policy](connectivity.md#collection-policy).
 ### Snapshot format
 
 The [Map snapshot payload](snapshot-format.md#map-payload) uses the common QTSN envelope,
-a snapshot-local CUID table, and codec-encoded blocks of 32 rows in strictly ascending key
-order. Both live entries and tombstones retain their timestamps; live JSON null remains
-distinct from a tombstone. The format document specifies fields, padding, and validation.
+a snapshot-local CUID table, and codec-encoded blocks of 32 rows. Encoding sorts
+entries by key and uses that order for both the CUID table and the rows. Live entries
+and tombstones retain their timestamps. A live entry can contain JSON null.
+The format document specifies fields, padding, and validation.
 The snapshot byte limits apply during encoding and decoding. The receiver uses the declared
 entry count to validate the block layout and builds a temporary Map before replacing state.
 Decoding recomputes counts and logical byte totals and preserves stored deletion sequences.
@@ -102,8 +104,8 @@ A successful recovery snapshot replaces the retained Map with the server's state
 ## Rationale
 
 Per-key timestamps let unrelated writes commute. Keeping tombstones preserves deletion
-ordering. Persistent entries keep candidate batches isolated without copying the whole map,
-while retaining exact prior entries makes rollback independent of the operation's inverse.
+ordering. Rollback restores the exact prior entry, including its timestamp and any
+approved deletion sequence.
 
 ## Code Map
 
@@ -112,9 +114,9 @@ while retaining exact prior entries makes rollback independent of the operation'
 | Public API | `src/datatypes/map.rs` |
 | Put/Remove bodies, constructors, and memory sizes | `src/operations/body/map.rs` |
 | Shared timestamped node (`TimedNode`), payload, and approval metadata | `src/datatypes/crdts/timed_node.rs` |
-| Entry transitions, accounting, fork, and rollback | `src/datatypes/crdts/map_crdt.rs` |
+| Entry transitions, accounting, and rollback | `src/datatypes/crdts/map_crdt.rs` |
 | Snapshot codec | `src/datatypes/crdts/snapshot/map.rs` |
-| Permutations, rollback, fork isolation, unsupported operations, malformed snapshots | `src/datatypes/crdts/tests/map_crdt.rs` |
+| Permutations, rollback, unsupported operations, malformed snapshots | `src/datatypes/crdts/tests/map_crdt.rs` |
 | No-op recording and remote clock validation | `src/datatypes/mutable.rs` |
 | Typed predecode boundary, commit failure, and concurrent previous-value tests | `src/datatypes/transactional.rs` |
 

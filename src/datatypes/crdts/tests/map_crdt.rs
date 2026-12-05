@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::{
     DatatypeError, SnapshotErrorReason, SnapshotLimits,
     datatypes::{
@@ -29,6 +27,7 @@ fn remote(map: &mut MapCrdt, op: &Operation, writer: &str) -> Result<(), Datatyp
         &Cuid::try_from(writer).unwrap(),
         None,
     )?)
+    .map(|_| ())
 }
 
 fn local(
@@ -76,7 +75,7 @@ fn can_return_previous_values_and_distinguish_null_from_missing() {
         (map.len(), map.tombstone_count, map.tombstone_bytes),
         (0, 1, 43)
     );
-    let before = map.fork_for_batch();
+    let before = map.clone();
     assert!(matches!(
         local(&mut map, "k", None, 1),
         LocalOperationOutcome::NoOp { .. }
@@ -136,7 +135,7 @@ fn can_restore_absent_live_and_approved_tombstone_entries_in_reverse_order() {
     local(&mut map, "한 글/키\0", Some(b"1"), 1);
     local(&mut map, "한 글/키\0", None, 2);
     map.entries.get_mut("한 글/키\0").unwrap().tombstone_sseq = Some(9);
-    let original = map.fork_for_batch();
+    let original = map.clone();
     let mut actions = Vec::new();
     for (key, value, timestamp) in [
         ("한 글/키\0", Some(b"null".as_slice()), 3),
@@ -241,7 +240,7 @@ fn can_record_the_server_sequence_only_for_a_winning_remove() {
     for key in ["matching", "newer", "other writer", "reinserted"] {
         assert_eq!(map.tombstone_sseq(key), None, "{key}");
     }
-    assert_eq!(map.entries.size(), 5);
+    assert_eq!(map.entries.len(), 5);
 }
 
 #[test]
@@ -287,7 +286,7 @@ fn can_reject_ties_with_different_raw_bytes_or_operation_kinds() {
             "0000000000000001",
         )
         .unwrap();
-        let before = map.fork_for_batch();
+        let before = map.clone();
         let error = remote(
             &mut map,
             &operation("secret-key", conflict, 3),
@@ -329,7 +328,7 @@ fn can_apply_payload_bytes_without_validating_json() {
 fn can_reject_local_operations_without_advancing_the_winning_timestamp() {
     let mut map = MapCrdt::default();
     local(&mut map, "key", Some(b"0"), 5);
-    let before = map.fork_for_batch();
+    let before = map.clone();
     for lamport in [1, 5] {
         for value in [Some(b"1".as_slice()), None] {
             let op = operation("key", value, lamport);
@@ -338,38 +337,6 @@ fn can_reject_local_operations_without_advancing_the_winning_timestamp() {
             assert_eq!(map, before);
         }
     }
-}
-
-#[test]
-fn can_fork_shared_roots_and_isolate_payloads_metadata_and_rollback() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<MapCrdt>();
-    let mut map = MapCrdt::default();
-    for index in 0..1024 {
-        local(&mut map, &format!("k{index}"), Some(b"null"), index + 1);
-    }
-    local(&mut map, "deleted", Some(b"true"), 1025);
-    local(&mut map, "deleted", None, 1026);
-    map.entries.get_mut("deleted").unwrap().tombstone_sseq = Some(42);
-    let mut forked = map.fork_for_batch();
-    assert!(map.entries.ptr_eq(&forked.entries));
-    assert!(Arc::ptr_eq(
-        &map.shared_value("k0").unwrap(),
-        &forked.shared_value("k0").unwrap()
-    ));
-    forked.entries.get_mut("deleted").unwrap().tombstone_sseq = Some(50);
-    let (_, rollback) = local(&mut forked, "k0", None, 1027).into_parts();
-    assert_eq!(map.len(), 1024);
-    assert_eq!(forked.len(), 1023);
-    assert_eq!(map.entries.get("deleted").unwrap().tombstone_sseq, Some(42));
-    assert!(map.shared_value("k0").is_some());
-    let RollbackAction::Map(rollback) = rollback else {
-        panic!("expected map rollback")
-    };
-    forked.apply_rollback_action(rollback).unwrap();
-    assert_eq!(map.live_count, forked.live_count);
-    assert_eq!(map.tombstone_bytes, forked.tombstone_bytes);
-    assert_eq!(map.logical_state_bytes(), forked.logical_state_bytes());
 }
 
 #[test]

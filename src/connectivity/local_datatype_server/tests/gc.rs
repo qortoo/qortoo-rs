@@ -437,12 +437,17 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
     }
     let expected = serde_json::json!({"k": 4, "live": true});
     let replay = replay.as_map().unwrap();
-    assert_eq!(replay.to_json().unwrap(), expected);
     let backend = server.read();
     assert_eq!(backend.synced.lamport, clock);
     let backend = backend.synced.crdt.as_map().unwrap();
-    assert_eq!(backend.to_json().unwrap(), expected);
-    assert_eq!(backend.len(), replay.len());
+    for replica in [replay, backend] {
+        assert_eq!(replica.len(), 2);
+        assert_eq!(replica.shared_value("k").as_deref(), Some(b"4".as_slice()));
+        assert_eq!(
+            replica.shared_value("live").as_deref(),
+            Some(b"true".as_slice())
+        );
+    }
     for replica in [&map, &peer, &fresh] {
         assert_eq!(replica.to_json().unwrap(), expected);
         assert_eq!(replica.len(), replay.len());

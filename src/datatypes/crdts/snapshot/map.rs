@@ -21,11 +21,12 @@ impl SnapshotCodec for MapCrdt {
     const KIND: u8 = 3;
 
     fn encode_raw(&self, codec: SnapshotCodecKind) -> WireResult<Vec<u8>> {
-        let count = self.entries.size();
+        let mut entries: Vec<_> = self.entries.iter().collect();
+        entries.sort_unstable_by_key(|(key, _)| *key);
         let mut raw = Vec::new();
-        write_size(&mut raw, count)?;
-        let cuid_indices = self.write_cuid_table(&mut raw)?;
-        self.write_map_blocks(codec, &cuid_indices, &mut raw)?;
+        write_size(&mut raw, entries.len())?;
+        let cuid_indices = Self::write_cuid_table(&entries, &mut raw)?;
+        Self::write_map_blocks(&entries, codec, &cuid_indices, &mut raw)?;
         Ok(raw)
     }
 
@@ -87,10 +88,13 @@ pub(super) fn padding() -> SnapshotMapRow<'static> {
 }
 
 impl MapCrdt {
-    fn write_cuid_table(&self, raw: &mut Vec<u8>) -> WireResult<BTreeMap<[u8; 16], u32>> {
+    fn write_cuid_table(
+        entries: &[(&Arc<str>, &TimedNode)],
+        raw: &mut Vec<u8>,
+    ) -> WireResult<BTreeMap<[u8; 16], u32>> {
         let mut indices = BTreeMap::new();
         let mut table = Vec::new();
-        for (_, entry) in &self.entries {
+        for (_, entry) in entries {
             let cuid_bytes = entry.ts.cuid().to_bytes();
             if let Vacant(entry) = indices.entry(cuid_bytes) {
                 let index = u32::try_from(table.len()).map_err(|_| SnapshotErrorReason::Invalid)?;
@@ -110,12 +114,12 @@ impl MapCrdt {
     }
 
     fn write_map_blocks(
-        &self,
+        entries: &[(&Arc<str>, &TimedNode)],
         codec: Codec,
         cuid_indices: &BTreeMap<[u8; 16], u32>,
         raw: &mut Vec<u8>,
     ) -> WireResult<()> {
-        let mut entries = self.entries.iter();
+        let mut entries = entries.iter();
         loop {
             let mut block: SnapshotMapBlock = std::array::from_fn(|_| padding());
             let mut used = 0;
