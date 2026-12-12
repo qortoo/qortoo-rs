@@ -33,7 +33,7 @@ flowchart TD
     OP["an Operation's own clock value"]
     CTX["OperationContext<br/>assembled once, at execution"]
     TS["Timestamp<br/>held in CRDT and wire state"]
-    EID["ElementId<br/>reserved, not yet produced"]
+    EID["ElementId<br/>List operation targets"]
     CP["CheckPoint<br/>sseq + cseq"]
 
     UID --> CUID
@@ -90,10 +90,12 @@ resolution compares timestamps; looking up or referencing one particular element
 element identities. Keeping the two separate means a distinguishing value can never quietly
 change which change wins a conflict.
 
-**No current datatype produces more than one element per operation.** Element identity is
-defined and tested on its own, but nothing in the SDK today constructs one outside its own
-tests — it is reserved for an ordered datatype this SDK does not yet have. Treat it as
-infrastructure for later, not as a concept either bundled datatype currently exercises.
+**List operations address elements by identity.** An internal List insert body carries an
+optional predecessor ID (absent at the head) and an ordered batch of values. An update
+pairs each target ID with its new value, and a removal carries only target IDs. Cloning
+a transaction shares each List body through an `Arc`, including the batch's backing
+buffer. Each JSON value has its own shared storage so retaining one value does not
+keep the whole batch alive. These internal bodies do not expose a public List API.
 
 **A client's own progress is mutable state; a timestamp is the immutable value taken from it.**
 A client's position advances as it works: its logical clock value moves forward after every
@@ -198,7 +200,7 @@ would force one of those two questions to be answered approximately.
 | `Uid`, `Cuid`, `Duid`, and the nil sentinel | `src/types/uid.rs` |
 | `Timestamp`, its comparison, and its wire encoding | `src/types/timestamp.rs` |
 | `OperationContext`, including the reserved-clock-value check | `src/types/operation_context.rs` |
-| `ElementId` — defined and tested, not yet constructed by any datatype | `src/types/element_id.rs` |
+| `ElementId` — used in internal List operation bodies | `src/types/element_id.rs` |
 | `OperationId`, its advance methods, and its transaction-boundary logic | `src/types/operation_id.rs` |
 | `CheckPoint` and merging two of them | `src/types/checkpoint.rs` |
 | Where a local timestamp is assembled and the local clock advances | `src/datatypes/mutable.rs` (`execute_local_operation`) |
