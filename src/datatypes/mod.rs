@@ -21,3 +21,9 @@ pub mod variable;
 pub mod wired;
 #[cfg(test)]
 pub mod wired_interceptor;
+
+#[derive(Debug, PartialEq, Eq)]
+enum NextSyncAction {
+    Continue,
+    Finish,
+}

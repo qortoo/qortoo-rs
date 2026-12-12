@@ -427,6 +427,26 @@ pub unsafe extern "C" fn qortoo_datatype_unsubscribe(
     }
 }
 
+/// Schedules deletion of the entire datatype. With manual connectivity, call
+/// `qortoo_datatype_sync` on the same handle to confirm deletion. If sync fails
+/// transiently, retry sync on that handle while the datatype remains Deleting.
+/// The caller retains ownership of the concrete handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn qortoo_datatype_delete(
+    datatype: *const QortooDatatype,
+    err_out: *mut QortooError,
+) {
+    unsafe {
+        clear_err(err_out);
+        ffi_guard(err_out, (), || {
+            let Some(shared) = shared_ref(datatype, err_out) else {
+                return;
+            };
+            report_datatype_result(shared.delete(), err_out);
+        })
+    }
+}
+
 /// Registers (or replaces) a handler at `priority`. Callbacks arrive on Qortoo tokio
 /// worker threads; `userdata_drop` fires exactly once when the handler is replaced or
 /// unset — or immediately if `datatype` is null and the handler cannot be registered.

@@ -173,7 +173,9 @@ fn can_serve_a_snapshot_without_accessing_client_state(#[case] keep_busy_handle:
     );
     let mut server = test_server(&attr);
     let (sender, _) = crossbeam_channel::unbounded();
-    server.insert_client_item(wired.clone(), sender);
+    server
+        .registrations
+        .insert(wired.cuid(), ClientRegistration::new(&wired, sender));
     let mut create = PushPullPack::new(&attr, DatatypeState::Creating);
     create.transactions = vec![transaction(
         &create.cuid,

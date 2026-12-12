@@ -169,12 +169,13 @@ server rejection reasons where a counterpart exists.
 | `ServerInternalError` | 306 | `SyncFailed`, treated as transient |
 | `SnapshotUnavailable` | 307 | `ServerRejected(SnapshotUnavailable)`, treated as permanent |
 | `CollectionPolicyViolation` | 308 | `CollectionPolicyViolation`, retaining pending writes and sync progress for retry |
+| `ResourceDeleted` | 309 | `ServerRejected(ResourceDeleted)`, ending the old subscription and discarding unconfirmed edits |
 
 ### Recovery actions
 
 | Action | Lifecycle effect | Scheduling effect | Produced by |
 |--------|------------------|-------------------|-------------|
-| `NotifyOnly` | none; the handler is told and nothing changes | normal | *reserved* |
+| `NotifyOnly` | no recovery transition | normal | deletion rejection that restores the active subscription |
 | `RetryWithBackOff` | none | exponential backoff | `SyncFailed`, server `CollectionPolicyViolation` |
 | `RollbackTransaction` | undo the pending transaction | never reaches the event loop | `PushBufferExceededMaxMemSize`, non-sequential sequence, local commit `CollectionPolicyViolation` |
 | `Resubscribe` | discard pending transactions, reset checkpoint, request a snapshot | one immediate attempt, including manual mode | `ServerRejected(MissingSubscription)` |
@@ -325,6 +326,9 @@ is in flight are also discarded. Recovery errors and lifecycle changes use the e
 A successful recovery completes the original `sync()` successfully. Recovery also clears
 the client GC acknowledgement before requesting the new snapshot. A repeated missing
 subscription during the immediate recovery attempt disables the datatype instead of looping.
+If deletion is scheduled before recovery from an earlier exchange takes effect, the loop
+sends the deletion request with its existing subscription generation. The response to that
+request determines the outcome.
 `ResubscribeWithBackOff` remains reserved. History-pruned protocol errors still use
 `Disable` and do not trigger snapshot recovery.
 

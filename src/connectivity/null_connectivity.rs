@@ -37,8 +37,12 @@ impl Connectivity for NullConnectivity {
         Ok(Arc::new(CollectionInfo::default()))
     }
 
-    fn register(&self, _wired: Arc<WiredDatatype>, _ender: Sender<Event>) {
-        // do nothing
+    fn register(
+        &self,
+        _wired: Arc<WiredDatatype>,
+        _sender: Sender<Event>,
+    ) -> Result<(), ConnectivityError> {
+        Ok(())
     }
 
     fn push_pull(&self, pushed: &PushPullPack) -> Result<PushPullPack, ConnectivityError> {
@@ -72,7 +76,7 @@ impl Connectivity for NullConnectivity {
                 self.push_transaction(pushed, &mut pulled);
             }
             DatatypeState::Deleting => {
-                todo!()
+                pulled.state = DatatypeState::Disabled;
             }
             DatatypeState::Disabled => {
                 unreachable!("this cannot be happened")
@@ -88,15 +92,16 @@ impl Connectivity for NullConnectivity {
 
 #[cfg(test)]
 mod tests_null_connectivity {
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use crate::{
-        DataType, DatatypeState,
+        Client, DataType, Datatype, DatatypeState,
         connectivity::{Connectivity, null_connectivity::NullConnectivity},
         datatypes::common::new_attribute,
         errors::push_pull::PushPullError,
         operations::transaction::Transaction,
         types::{operation_id::OperationId, push_pull_pack::PushPullPack},
+        utils::test_utils::{get_test_collection_name, get_test_func_name},
     };
 
     #[test]
@@ -135,5 +140,31 @@ mod tests_null_connectivity {
         let pulled3 = res3.unwrap();
         assert_eq!(pulled3.state, DatatypeState::Disabled);
         assert_eq!(pulled3.checkpoint.cseq, pushed3.checkpoint.cseq);
+    }
+
+    #[test]
+    fn can_delete_a_standalone_datatype() {
+        let client = Client::builder(get_test_collection_name!(), "standalone")
+            .build_and_open()
+            .unwrap();
+        let key = get_test_func_name!();
+        let counter = client
+            .create_datatype(key.as_str())
+            .build_counter()
+            .unwrap();
+        counter.increase().unwrap();
+        counter.sync().unwrap();
+
+        counter.delete().unwrap();
+        awaitility::at_most(Duration::from_secs(2)).until(|| {
+            counter.get_state() == DatatypeState::Disabled && client.get_datatype(&key).is_none()
+        });
+
+        let replacement = client
+            .create_datatype(key.as_str())
+            .build_counter()
+            .unwrap();
+        replacement.sync().unwrap();
+        assert_eq!(replacement.get_value(), 0);
     }
 }

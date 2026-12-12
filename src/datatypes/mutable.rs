@@ -499,7 +499,8 @@ mod tests_mutable_datatype {
     #[instrument]
     fn can_preserve_transaction_state_when_operation_execution_fails() {
         let attr = new_attribute!(DataType::Counter);
-        let tx_dt = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let tx_dt =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         {
             let mutable = tx_dt.core.mutable.write();
             assert_eq!(0, mutable.op_id.cseq);

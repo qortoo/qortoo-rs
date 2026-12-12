@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crossbeam_channel::Sender;
 use tracing::{instrument, trace, warn};
 
 #[cfg(test)]
@@ -7,13 +8,21 @@ use crate::datatypes::{common::Attribute, wired_interceptor::WiredInterceptor};
 use crate::{
     DatatypeError, DatatypeState,
     datatypes::{
-        core::DatatypeCore, mutable::MutableDatatype, pull_handler::PullHandler,
-        push_buffer::PushBuffer,
+        NextSyncAction, core::DatatypeCore, event_loop::Event, mutable::MutableDatatype,
+        pull_handler::PullHandler, push_buffer::PushBuffer,
     },
     defaults,
-    errors::datatypes::{DatatypeErrorWithAction, RecoveryAction},
+    errors::{
+        connectivity::ConnectivityError,
+        datatypes::{DatatypeErrorWithAction, RecoveryAction},
+        push_pull::PushPullError,
+    },
     observability::{metrics, trace::add_span_event},
-    types::{notification::Notification, push_pull_pack::PushPullPack, uid::Cuid},
+    types::{
+        notification::PushNotification,
+        push_pull_pack::PushPullPack,
+        uid::{Cuid, Duid},
+    },
 };
 
 pub struct WiredDatatype {
@@ -29,6 +38,17 @@ impl WiredDatatype {
             #[cfg(test)]
             interceptor: WiredInterceptor::new_arc(),
         }
+    }
+
+    pub(super) fn register(
+        self: &Arc<Self>,
+        sender: &Sender<Event>,
+    ) -> Result<(), ConnectivityError> {
+        self.core
+            .attr
+            .client_common
+            .connectivity
+            .register(self.clone(), sender.clone())
     }
 
     #[cfg(test)]
@@ -64,6 +84,22 @@ impl WiredDatatype {
         });
     }
 
+    pub(super) fn try_apply_subscription_recovery(
+        &self,
+        err: &DatatypeError,
+        recovery: RecoveryAction,
+    ) -> bool {
+        self.with_transaction_gate(|mutable| {
+            // A deletion can be queued after the earlier response was classified.
+            if mutable.get_state() == DatatypeState::Deleting {
+                return false;
+            }
+            mutable.apply_action(recovery);
+            mutable.reserve_error_notification(err.clone());
+            true
+        })
+    }
+
     /// Runs a state operation under the transaction gate, then the mutable write lock.
     /// Effects execute after releasing mutable state, while the effects gate preserves order.
     fn with_transaction_gate<R>(&self, action: impl FnOnce(&mut MutableDatatype) -> R) -> R {
@@ -73,8 +109,24 @@ impl WiredDatatype {
         result
     }
 
+    pub(crate) fn subscription_identity(&self) -> (Duid, u64) {
+        let mutable = self.core.mutable.read();
+        (self.core.attr.get_duid(), mutable.sub_gen)
+    }
+
+    pub(crate) fn handle_deleted(&self, sub_gen: u64) -> bool {
+        self.with_transaction_gate(|mutable| {
+            if mutable.sub_gen != sub_gen || mutable.get_state() == DatatypeState::Disabled {
+                return false;
+            }
+            mutable.disable();
+            mutable.reserve_error_notification(PushPullError::ResourceDeleted.to_datatype_error());
+            true
+        })
+    }
+
     #[instrument(skip_all)]
-    pub fn handle_notification(&self, notify: Notification) -> bool {
+    pub(super) fn handle_push_notification(&self, notify: PushNotification) -> bool {
         if self.core.attr.get_duid() != notify.duid {
             warn!(
                 "ignore {notify}: different duid(expected={})",
@@ -102,28 +154,29 @@ impl WiredDatatype {
     }
 
     #[instrument(skip_all)]
-    pub fn push_pull(&self) -> Result<bool, DatatypeErrorWithAction> {
+    pub(super) fn push_pull(&self) -> Result<NextSyncAction, DatatypeErrorWithAction> {
         let start = std::time::Instant::now();
         let result = self.do_push_pull();
         metrics::emit_sync(&self.core.attr, result.is_ok(), start.elapsed());
+        #[cfg(test)]
+        self.interceptor.after_push_pull();
         result
     }
 
-    fn do_push_pull(&self) -> Result<bool, DatatypeErrorWithAction> {
+    fn do_push_pull(&self) -> Result<NextSyncAction, DatatypeErrorWithAction> {
         let connectivity = &self.core.attr.client_common.connectivity;
 
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut pushing_ppp = {
             let mut mutable = self.core.mutable.write();
+            if mutable.get_state() == DatatypeState::Disabled {
+                return Ok(NextSyncAction::Finish);
+            }
             mutable.create_push_pull_pack().map_err(|e| e.mapping())?
         };
 
         #[cfg(test)]
         self.interceptor.before_push(&mut pushing_ppp);
-
-        // Local writes can finish during network exchange. Only transactions included
-        // in this request may be acknowledged by its response.
-        let sent_cseq = pushing_ppp.checkpoint.cseq;
 
         add_span_event!("send PUSH PushPullPack", "ppp"=> pushing_ppp.to_string());
         metrics::emit_pushed_transactions(&self.core.attr, pushing_ppp.transactions.len());
@@ -139,9 +192,7 @@ impl WiredDatatype {
         add_span_event!("recv PULL PushPullPack", "ppp"=> pulled_ppp.to_string());
 
         self.with_transaction_gate(|mutable| {
-            let mut pull_handler =
-                PullHandler::new(&pulled_ppp, mutable, sent_cseq, pushing_ppp.has_more);
-            pull_handler.apply()
+            PullHandler::new(&pushing_ppp, &pulled_ppp, mutable).apply()
         })
     }
 
@@ -162,6 +213,10 @@ impl MutableDatatype {
             ));
         }
         let mut ppp = PushPullPack::with_sub_gen(&self.attr, self.get_state(), self.sub_gen);
+
+        if ppp.state == DatatypeState::Deleting {
+            return Ok(ppp);
+        }
 
         let (transactions, _tx_size) = self.push_buffer.get_pushing_transactions(
             self.checkpoint.cseq + 1,
@@ -186,6 +241,7 @@ impl MutableDatatype {
             || state == DatatypeState::Subscribing
             || state == DatatypeState::SubscribingOrCreating
             || state == DatatypeState::Unsubscribing
+            || state == DatatypeState::Deleting
             || self.push_buffer.last_cseq > self.checkpoint.cseq
     }
 }

@@ -105,6 +105,15 @@ Variable its JSON value, and Map an object containing live entries, including JS
 The output is caller-owned, and JSON formatting and object key order may vary. On error,
 the output is `{NULL, 0}` and `err_out` carries the error code.
 
+ABI 1.4 adds `qortoo_datatype_delete` on the shared handle. It schedules deletion of the
+datatype resource. In manual mode call `qortoo_datatype_sync` on the same handle to confirm
+deletion, and retry synchronization on that handle after a transient failure while it remains
+`Deleting`. The caller still releases the concrete handle with its usual free function.
+The requester observes confirmation through the existing state callback. A peer observes
+`Disabled` and a server rejection with code `213`, which is shared by all server rejections.
+See [Datatype State](datatype-state.md#rules-and-guarantees) for the lifecycle and the handling
+of pending edits.
+
 **Foreign userdata is released exactly once, on every path, including failure.** A handler or
 transaction registration carries userdata as a plain integer the binding chose, never a pointer
 Rust owns, together with a drop callback the binding supplies. Rust calls that drop callback

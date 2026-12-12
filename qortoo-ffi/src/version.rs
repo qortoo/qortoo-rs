@@ -22,7 +22,8 @@ pub const QORTOO_ABI_VERSION_MAJOR: u32 = 1;
 /// - 1: separate client construction and registration.
 /// - 2: Map handles, raw JSON operations, and transactions.
 /// - 3: JSON reads through the shared datatype handle.
-pub const QORTOO_ABI_VERSION_MINOR: u32 = 3;
+/// - 4: Datatype deletion through the shared handle.
+pub const QORTOO_ABI_VERSION_MINOR: u32 = 4;
 
 /// Returns the ABI major version this library implements. Compare against the value
 /// the binding was generated for before making any other call into this library.

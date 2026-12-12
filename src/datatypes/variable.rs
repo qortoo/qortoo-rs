@@ -59,11 +59,14 @@ impl Variable {
 
     #[cfg(test)]
     pub(crate) fn new_for_test(state: crate::DatatypeState) -> Self {
-        Self::new(TransactionalDatatype::new_arc(
-            crate::datatypes::common::new_attribute!(crate::DataType::Variable),
-            state,
-            Default::default(),
-        ))
+        Self::new(
+            TransactionalDatatype::new_arc(
+                crate::datatypes::common::new_attribute!(crate::DataType::Variable),
+                state,
+                Default::default(),
+            )
+            .unwrap(),
+        )
     }
 
     datatype_instrument! {

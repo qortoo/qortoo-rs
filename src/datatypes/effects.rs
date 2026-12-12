@@ -25,12 +25,16 @@ impl DatatypeEffectBatch {
     /// The caller holds the shared effects gate across mutation and dispatch,
     /// but releases mutable state before dispatching. Callbacks run asynchronously.
     pub(crate) fn dispatch(self) {
+        // The table may own the last handle. Keep it alive until all notifications
+        // in this batch have resolved the detached target.
+        let mut detached = None;
         for effect in self.0 {
             match effect {
                 DatatypeEffect::Notify(notification) => notification.dispatch(),
-                DatatypeEffect::Detach(target) => target.detach(),
+                DatatypeEffect::Detach(target) => detached = target.detach(),
             }
         }
+        drop(detached);
     }
 }
 
@@ -107,12 +111,12 @@ mod tests {
     fn can_keep_replacement_registered_when_old_instance_effects_run() {
         let client = manual_client();
         let original = client.create_datatype("counter").build_counter().unwrap();
-        let original_id = original.get_core() as *const _ as usize;
+        let original_addr = original.get_core() as *const _ as usize;
         let (notify_tx, notify_rx) = mpsc::channel();
         original.set_handler(
             0,
             DatatypeHandler::new().set_on_state_change(move |ds, _, new| {
-                notify_tx.send((ds.get_core_id(), new)).unwrap();
+                notify_tx.send((ds.instance_addr(), new)).unwrap();
             }),
         );
         let effects = {
@@ -125,18 +129,18 @@ mod tests {
             .core
             .attr
             .client_common
-            .detach_datatype_if_same_instance("counter", original_id);
+            .detach_datatype_if_same_instance("counter", original_addr);
         let replacement = client.create_datatype("counter").build_counter().unwrap();
-        let replacement_id = replacement.get_core() as *const _ as usize;
-        assert_ne!(original_id, replacement_id);
+        let replacement_addr = replacement.get_core() as *const _ as usize;
+        assert_ne!(original_addr, replacement_addr);
         effects.dispatch();
         assert_eq!(
             notify_rx.recv_timeout(TIMEOUT).unwrap(),
-            (original_id, DatatypeState::Disabled)
+            (original_addr, DatatypeState::Disabled)
         );
         assert_eq!(
-            client.get_datatype("counter").unwrap().get_core_id(),
-            replacement_id
+            client.get_datatype("counter").unwrap().instance_addr(),
+            replacement_addr
         );
         assert_eq!(replacement.get_state(), DatatypeState::Creating);
     }

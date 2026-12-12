@@ -76,8 +76,9 @@ datatype alive; a dispatched task holds a datatype handle until its callbacks fi
 **Ordering.** An effects gate serializes lifecycle mutation through dispatch, so notifications
 are scheduled in state-transition order. For recovery, state-change dispatch precedes error
 dispatch. A Disabled transition detaches the matching instance before scheduling its
-notification, so a callback can build a replacement under the same key. Within one
-notification, handlers run sequentially in ascending priority order. Distinct tasks can
+notification, so a callback can build a replacement under the same key. The dispatch
+batch retains the detached instance until it has scheduled that batch's callbacks.
+Within one notification, handlers run sequentially in ascending priority order. Distinct tasks can
 start or finish out of order and overlap; callback completion order across events is not
 guaranteed. A callback's datatype handle refers to the captured instance, whose current
 state may already reflect later transitions.

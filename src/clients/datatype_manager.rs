@@ -28,11 +28,15 @@ impl DatatypeManager {
         self.datatypes.get(key).cloned()
     }
 
-    pub fn remove_if_same_instance(&mut self, key: &str, core_id: usize) -> Option<DatatypeSet> {
+    pub fn remove_if_same_instance(
+        &mut self,
+        key: &str,
+        instance_addr: usize,
+    ) -> Option<DatatypeSet> {
         if self
             .datatypes
             .get(key)
-            .is_some_and(|dt| dt.get_core_id() == core_id)
+            .is_some_and(|dt| dt.instance_addr() == instance_addr)
         {
             self.datatypes.remove(key)
         } else {
@@ -74,7 +78,10 @@ impl DatatypeManager {
                     option,
                     is_readonly,
                     handlers,
-                );
+                )
+                .map_err(|error| {
+                    ClientError::FailedToSubscribeOrCreateDatatype(error.to_string())
+                })?;
                 entry.insert(dt.clone());
                 Ok(dt)
             }

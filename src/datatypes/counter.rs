@@ -55,11 +55,14 @@ impl Counter {
 
     #[cfg(test)]
     pub(crate) fn new_for_test(state: crate::DatatypeState) -> Self {
-        Self::new(TransactionalDatatype::new_arc(
-            crate::datatypes::common::new_attribute!(crate::DataType::Counter),
-            state,
-            Default::default(),
-        ))
+        Self::new(
+            TransactionalDatatype::new_arc(
+                crate::datatypes::common::new_attribute!(crate::DataType::Counter),
+                state,
+                Default::default(),
+            )
+            .unwrap(),
+        )
     }
 
     datatype_instrument! {

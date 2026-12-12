@@ -528,7 +528,12 @@ fn can_exclude_registration_only_handles_from_applied_progress() {
             .error
             .is_none()
     );
-    assert!(!server.read().wired_map.contains_key(&pending.get_cuid()));
+    assert!(
+        !server
+            .read()
+            .registrations
+            .contains_key(&pending.get_cuid())
+    );
     source.unsubscribe().unwrap();
     source.sync().unwrap();
     assert!(

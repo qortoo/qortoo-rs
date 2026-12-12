@@ -16,7 +16,7 @@ be lost while another is allowed to be, and how the loop paces its own retries.
 | Best-effort channel | The channel a request is sent on when losing it only costs a little latency: capacity one, dropped rather than queued when full |
 | Direct check | The loop's own per-iteration decision to push, made before touching either channel at all |
 | `PushTransaction` | The event that asks the loop to run one exchange, carrying an optional reply and the requester's trace context |
-| `Notify` | The event a backend uses to tell this client that other clients' work may be waiting |
+| `Notify` | The event a backend uses to deliver a push or datatype deletion notification |
 | Loop mode | The loop's own scheduling state — normal, backing off, or stopped — derived from the last routed recovery action |
 
 ```mermaid
@@ -31,7 +31,7 @@ flowchart TD
     SYNC["explicit sync()<br/>caller waits for a reply"] --> GUAR
     NOTIFY["Notify<br/>from the backend"] --> GUAR
     COMMIT["a local commit completes"] --> BEST
-    NOTIFY -->|"decides a pull is actually needed"| BEST
+    NOTIFY -->|"push notification requires a pull"| BEST
 
     DIRECT --> LOOP["the loop's next action"]
     GUAR --> LOOP
@@ -128,12 +128,11 @@ direct check finds work pending and runs the exchange. If the loop happened to a
 to check on its own, the nudge may find the bounded channel already carrying one and be
 dropped — the upcoming exchange picks up the same work either way.
 
-**Another client's push, noticed here.** A `Notify` arrives on the guaranteed channel. The loop
-first checks whether it names a different datatype entirely and ignores it with a warning if
-so; then whether it originated from this same client, in which case it is expected and ignored
-quietly; then whether this client has already caught up to the sequence number the notification
-carries, in which case there is nothing to do. Only once none of those apply does it queue a
-best-effort push.
+**Another client's push, noticed here.** A `Notify` carrying `Notification::Pushed` arrives on
+the guaranteed channel. The loop first checks whether it names a different datatype and ignores
+it with a warning if so. It then checks whether it originated from this same client, in which
+case it is ignored quietly, and whether this client has caught up to the notification's sequence
+number. Only once none of those apply does it queue a best-effort push.
 
 ```mermaid
 sequenceDiagram
@@ -147,6 +146,10 @@ sequenceDiagram
     B->>S: exchange (pull)
     S-->>B: response
 ```
+
+**Another client deletes the datatype.** A `Notify` carrying `Notification::DatatypeDeleted`
+also arrives on the guaranteed channel. If the subscription generation matches the current
+handle, the loop disables the datatype and stops syncing it.
 
 **A transient failure, then recovery.** An exchange fails with a retryable error. The loop
 enters backoff and its next direct check is suppressed; if nothing else happens, the timer
@@ -193,11 +196,11 @@ just waiting for the timer.
 | The loop itself: channels, the direct check, and the receive/dispatch cycle | `src/datatypes/event_loop.rs` |
 | Deriving loop mode from a routed recovery action | `src/datatypes/event_loop.rs` (`impl From<RecoveryAction> for LoopMode`) |
 | Whether a push is currently needed | `src/datatypes/wired.rs` (`push_if_needed`, `need_push`) |
-| Filtering an incoming notification | `src/datatypes/wired.rs` (`handle_notification`) |
+| Filtering a push notification or applying a deletion notification | `src/datatypes/wired.rs` (`handle_push_notification`, `handle_deleted`) |
 | Applying a routed action's lifecycle effect after a failed exchange | `src/datatypes/wired.rs` (`handle_error`) |
 | The sender API: guaranteed, best-effort, and stop | `src/datatypes/transactional.rs` (`send_push_transaction_with_guarantee`, `send_push_transaction_with_best_effort`, `send_stop`) |
 | Stopping the loop when the last handle is dropped | `src/datatypes/transactional.rs` (`impl Drop`) |
-| Where a `Notify` actually originates for the in-process backend | `src/connectivity/local_datatype_server.rs` (`notify_pushed`) |
+| Where a `Notify` originates for the in-process backend | `src/connectivity/local_datatype_server.rs` (`notify_pushed`, `notify_deleted_except`) |
 
 | Verified by | Tests |
 |-------------|-------|

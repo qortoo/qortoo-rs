@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fmt::Display,
-    sync::{Arc, Weak},
+    sync::Arc,
 };
 
 use crossbeam_channel::Sender;
@@ -16,7 +16,7 @@ use crate::{
     types::{
         checkpoint::CheckPoint,
         common::ArcStr,
-        notification::Notification,
+        notification::{Notification, PushNotification},
         push_pull_pack::PushPullPack,
         uid::{Cuid, Duid},
     },
@@ -255,8 +255,7 @@ impl SyncedState {
 
 pub struct LocalDatatypeServer {
     // The event loop owns each wired instance. Backend registration must not retain its runtime.
-    wired_map: HashMap<Cuid, Weak<WiredDatatype>>,
-    sender_map: HashMap<Cuid, Sender<Event>>,
+    registrations: HashMap<Cuid, ClientRegistration>,
     collection: ArcStr,
     key: ArcStr,
     r#type: DataType,
@@ -266,13 +265,57 @@ pub struct LocalDatatypeServer {
     pub(super) max_sub_gens: HashMap<Cuid, u64>,
 }
 
+pub(super) struct ClientRegistration {
+    pub(super) duid: Duid,
+    sub_gen: u64,
+    sender: Sender<Event>,
+    is_readonly: bool,
+    #[cfg(test)]
+    wired: std::sync::Weak<WiredDatatype>,
+}
+
+impl ClientRegistration {
+    pub(super) fn new(wired: &Arc<WiredDatatype>, sender: Sender<Event>) -> Self {
+        let (duid, sub_gen) = wired.subscription_identity();
+        Self {
+            duid,
+            sub_gen,
+            sender,
+            is_readonly: wired.core.attr.is_readonly,
+            #[cfg(test)]
+            wired: Arc::downgrade(wired),
+        }
+    }
+}
+
+pub(super) struct RetiredRegistrations(HashMap<Cuid, ClientRegistration>);
+
+impl RetiredRegistrations {
+    pub(super) fn duids(&self) -> impl Iterator<Item = &Duid> {
+        self.0.values().map(|registration| &registration.duid)
+    }
+
+    pub(super) fn notify_deleted_except(self, requester: &Cuid) {
+        for (cuid, registration) in self.0 {
+            if &cuid != requester {
+                let _ =
+                    registration
+                        .sender
+                        .try_send(Event::Notify(Notification::DatatypeDeleted {
+                            sub_gen: registration.sub_gen,
+                        }));
+            }
+        }
+    }
+}
+
 impl Display for LocalDatatypeServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_fmt(format_args!(
             "{} '{}' subscribed by {} clients, sseq: {} created: {}",
             self.r#type,
             self.key,
-            self.wired_map.len(),
+            self.registrations.len(),
             self.synced.sseq_at_server,
             self.is_created()
         ))
@@ -287,8 +330,7 @@ impl LocalDatatypeServer {
     ) -> Self {
         Self {
             max_sub_gens,
-            wired_map: HashMap::new(),
-            sender_map: HashMap::new(),
+            registrations: HashMap::new(),
             synced: SyncedState::new(attr.r#type, config),
             collection: attr.client_common.collection.clone(),
             key: attr.key.clone(),
@@ -301,21 +343,41 @@ impl LocalDatatypeServer {
         !self.duid.is_nil()
     }
 
-    pub fn insert_client_item(&mut self, wired: Arc<WiredDatatype>, sender: Sender<Event>) {
-        self.wired_map.insert(wired.cuid(), Arc::downgrade(&wired));
-        self.sender_map.insert(wired.cuid(), sender);
+    pub(super) fn register_client(&mut self, cuid: Cuid, registration: ClientRegistration) {
+        self.registrations.insert(cuid, registration);
+    }
+
+    pub(super) fn is_unregistered_creation(&self, pushed: &PushPullPack) -> bool {
+        !self.is_created()
+            && matches!(
+                pushed.state,
+                DatatypeState::Creating | DatatypeState::SubscribingOrCreating
+            )
+            && !self
+                .registrations
+                .get(&pushed.cuid)
+                .is_some_and(|registration| {
+                    registration.sub_gen == pushed.sub_gen && registration.duid == pushed.duid
+                })
+    }
+
+    pub(super) fn retire_registrations(&mut self) -> RetiredRegistrations {
+        let registrations = std::mem::take(&mut self.registrations);
+        for (cuid, registration) in &registrations {
+            let max_sub_gen = self.max_sub_gens.entry(cuid.clone()).or_default();
+            *max_sub_gen = (*max_sub_gen).max(registration.sub_gen);
+        }
+        RetiredRegistrations(registrations)
     }
 
     pub fn is_empty(&self) -> bool {
-        // Both must be empty: `wired_map` can hold in-process clients registered before
-        // their first sync, which are not yet in `checkpoints`.
-        self.wired_map.is_empty() && self.synced.checkpoints.is_empty()
+        // Clients can register before their first sync, when they have no checkpoint.
+        self.registrations.is_empty() && self.synced.checkpoints.is_empty()
     }
 
     #[cfg(test)]
     pub fn remove_client_subscription(&mut self, cuid: &Cuid) {
-        self.wired_map.remove(cuid);
-        self.sender_map.remove(cuid);
+        self.registrations.remove(cuid);
         self.synced.checkpoints.remove(cuid);
     }
 
@@ -475,20 +537,24 @@ impl LocalDatatypeServer {
     }
 
     /// Dispatches one pushed pack to the state-specific processor.
+    /// The caller commits a successful deletion under the registry write lock.
     pub fn process(
         &mut self,
         pushed: &PushPullPack,
         is_realtime: bool,
     ) -> Result<PushPullPack, ConnectivityError> {
         let max_sub_gen = self.max_sub_gens.get(&pushed.cuid).copied();
-        if let Some(pulled) = self.pre_process(pushed, max_sub_gen) {
-            return Ok(pulled);
-        }
-        // Stage a fresh generation; failed validation or batch application must retain the old progress.
-        let previous = if max_sub_gen.is_some_and(|generation| pushed.sub_gen > generation) {
-            self.synced.checkpoints.remove(&pushed.cuid)
-        } else {
+        let previous = if pushed.state == DatatypeState::Deleting {
+            // Deletion checks the existing subscription without staging sync progress.
             None
+        } else {
+            if let Some(pulled) = self.pre_process(pushed, max_sub_gen) {
+                return Ok(pulled);
+            }
+            // Stage a fresh generation so a failed batch can restore the old progress.
+            max_sub_gen
+                .filter(|generation| pushed.sub_gen > *generation)
+                .and_then(|_| self.synced.checkpoints.remove(&pushed.cuid))
         };
         let mut pulled = pushed.get_pulled_stub();
         let result = match pushed.state {
@@ -501,7 +567,7 @@ impl LocalDatatypeServer {
             DatatypeState::Unsubscribing => {
                 self.process_unsubscribing(pushed, &mut pulled, is_realtime)
             }
-            DatatypeState::Deleting => self.process_deleting(),
+            DatatypeState::Deleting => return Ok(self.process_deleting(pushed, pulled)),
             DatatypeState::Disabled => self.process_disabled(),
         };
         Ok(self.post_process(pushed, pulled, result, previous, max_sub_gen))
@@ -599,18 +665,21 @@ impl LocalDatatypeServer {
 
     #[instrument(skip_all)]
     fn notify_pushed(&self, cuid: &Cuid) {
-        let notification = Notification::new(
+        let notification = PushNotification::new(
             cuid.clone(),
             self.duid.clone(),
             self.synced.sseq_at_server,
             0,
         );
         let mut notified_cuids = Vec::new();
-        for (registered_cuid, sender) in &self.sender_map {
+        for (registered_cuid, registration) in &self.registrations {
             if registered_cuid == cuid {
                 continue;
             }
-            match sender.try_send(Event::Notify(notification.clone())) {
+            match registration
+                .sender
+                .try_send(Event::Notify(Notification::Pushed(notification.clone())))
+            {
                 Ok(_) => notified_cuids.push(registered_cuid.to_string()),
                 Err(e) => trace!("failed to notify {registered_cuid}: {e:?}"),
             }
@@ -645,18 +714,39 @@ impl LocalDatatypeServer {
             return result;
         }
         // Other outcomes close the subscription.
-        self.wired_map.remove(&pushed.cuid);
-        self.sender_map.remove(&pushed.cuid);
+        self.registrations.remove(&pushed.cuid);
         self.synced.checkpoints.remove(&pushed.cuid);
 
         result
     }}
 
     datatype_server_instrument! {
-    fn process_deleting(&mut self) -> Result<(), PushPullError> {
-        Err(PushPullError::ProtocolViolation(
-            msg::DELETING_UNSUPPORTED.into(),
-        ))
+    fn process_deleting(&self, pushed: &PushPullPack, mut pulled: PushPullPack) -> PushPullPack {
+        if !self.is_created() || self.duid != pushed.duid || self.r#type != pushed.r#type {
+            return pulled.with_error(PushPullError::ResourceNotFound(pushed.resource_id()));
+        }
+        let Some(registration) = self.registrations.get(&pushed.cuid).filter(|registration|
+            registration.sub_gen == pushed.sub_gen
+                && self.max_sub_gens.get(&pushed.cuid) == Some(&pushed.sub_gen)
+                && self.synced.has_active_subscription(&pushed.cuid)
+        ) else {
+            return pulled.with_error(PushPullError::MissingSubscription(
+                msg::missing_active_subscription(&pushed.cuid),
+            ));
+        };
+        pulled.error = if pushed.is_readonly || registration.is_readonly {
+            Some(PushPullError::ReadonlyViolation)
+        } else if pushed.has_sync_data() || pushed.error.is_some() {
+            Some(PushPullError::ProtocolViolation(msg::DELETE_WITH_DATA.into()))
+        } else {
+            None
+        };
+        pulled.state = if pulled.error.is_some() {
+            DatatypeState::Subscribed
+        } else {
+            DatatypeState::Disabled
+        };
+        pulled
     }}
 
     datatype_server_instrument! {
@@ -688,7 +778,7 @@ impl LocalDatatypeServer {
 
     #[cfg(test)]
     pub fn get_wired_datatype(&self, cuid: &Cuid) -> Option<Arc<WiredDatatype>> {
-        self.wired_map.get(cuid).and_then(Weak::upgrade)
+        self.registrations.get(cuid)?.wired.upgrade()
     }
 }
 

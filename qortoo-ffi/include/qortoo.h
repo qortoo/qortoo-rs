@@ -70,8 +70,9 @@
  * - 1: separate client construction and registration.
  * - 2: Map handles, raw JSON operations, and transactions.
  * - 3: JSON reads through the shared datatype handle.
+ * - 4: Datatype deletion through the shared handle.
  */
-#define QORTOO_ABI_VERSION_MINOR 3
+#define QORTOO_ABI_VERSION_MINOR 4
 
 /**
  * Opaque handle to a `qortoo::Client`.
@@ -467,6 +468,14 @@ void qortoo_datatype_sync_with_context(const struct QortooDatatype *datatype,
  */
 void qortoo_datatype_unsubscribe(const struct QortooDatatype *datatype,
                                  struct QortooError *err_out);
+
+/**
+ * Schedules deletion of the entire datatype. With manual connectivity, call
+ * `qortoo_datatype_sync` on the same handle to confirm deletion. If sync fails
+ * transiently, retry sync on that handle while the datatype remains Deleting.
+ * The caller retains ownership of the concrete handle.
+ */
+void qortoo_datatype_delete(const struct QortooDatatype *datatype, struct QortooError *err_out);
 
 /**
  * Registers (or replaces) a handler at `priority`. Callbacks arrive on Qortoo tokio

@@ -38,6 +38,9 @@ pub enum PushPullError {
     /// A submitted write violated the collection's policy. The client retains pending writes.
     #[error("[E{code}] {prefix}{0}", code = self.code(), prefix = datatype_msg::COLLECTION_POLICY_VIOLATION_PREFIX)]
     CollectionPolicyViolation(String) = 308,
+    /// The target datatype was deleted. The old subscription must end.
+    #[error("[E{code}] {}", msg::RESOURCE_DELETED, code = self.code())]
+    ResourceDeleted = 309,
 }
 
 impl PushPullError {
@@ -54,11 +57,15 @@ impl PushPullError {
             Self::ServerInternalError(_) => 306,
             Self::SnapshotUnavailable(_) => 307,
             Self::CollectionPolicyViolation(_) => 308,
+            Self::ResourceDeleted => 309,
         }
     }
 
     pub fn to_datatype_error(&self) -> DatatypeError {
         match self {
+            PushPullError::ResourceDeleted => {
+                DatatypeError::ServerRejected(ServerRejectReason::ResourceDeleted)
+            }
             PushPullError::ProtocolViolation(msg) => {
                 DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(msg.to_owned()))
             }

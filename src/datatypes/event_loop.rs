@@ -1,4 +1,9 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    ops::ControlFlow,
+    sync::{Arc, OnceLock},
+    thread::{self, ThreadId},
+    time::Duration,
+};
 
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
 use crossbeam_channel::{Receiver, Sender};
@@ -9,10 +14,11 @@ use tracing::{Span, error, instrument};
 use crate::{
     DatatypeError,
     connectivity::Connectivity,
-    datatypes::wired::WiredDatatype,
+    datatypes::{NextSyncAction, wired::WiredDatatype},
     defaults::DEFAULT_EVENT_LOOP_TIMEOUT_MS,
     errors::{
-        datatypes::{InternalReason, RecoveryAction},
+        connectivity::ConnectivityError,
+        datatypes::{DatatypeErrorWithAction, InternalReason, RecoveryAction},
         messages::sync as msg,
         with_err_out,
     },
@@ -83,34 +89,40 @@ impl Event {
     }
 }
 
+#[derive(Clone, Debug)]
+struct EventChannel {
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+}
+
 #[derive(Debug)]
 pub struct EventLoop {
     connectivity: Arc<dyn Connectivity>,
-    bounded_tx: Sender<Event>,
-    bounded_rx: Receiver<Event>,
-    unbounded_tx: Sender<Event>,
-    unbounded_rx: Receiver<Event>,
+    thread_id: OnceLock<ThreadId>,
+    bounded: EventChannel,
+    unbounded: EventChannel,
 }
 
 impl EventLoop {
-    fn build_backoff() -> ExponentialBackoff {
-        ExponentialBuilder::new()
-            .with_min_delay(BACKOFF_MIN_DELAY)
-            .with_max_delay(BACKOFF_MAX_DELAY)
-            .without_max_times()
-            .build()
-    }
+    pub(super) fn new_registered(
+        wired: &Arc<WiredDatatype>,
+    ) -> Result<Arc<Self>, ConnectivityError> {
+        let (unbounded_tx, unbounded_rx) = crossbeam_channel::unbounded();
+        let (bounded_tx, bounded_rx) = crossbeam_channel::bounded(1);
+        wired.register(&unbounded_tx)?;
 
-    pub fn new_arc(connectivity: Arc<dyn Connectivity>) -> Arc<Self> {
-        let (unbounded_tx, unbounded_rx) = crossbeam_channel::unbounded::<Event>();
-        let (bounded_tx, bounded_rx) = crossbeam_channel::bounded::<Event>(1);
-        Arc::new(Self {
-            connectivity,
-            unbounded_rx,
-            unbounded_tx,
-            bounded_tx,
-            bounded_rx,
-        })
+        Ok(Arc::new(Self {
+            connectivity: wired.core.attr.client_common.connectivity.clone(),
+            thread_id: OnceLock::new(),
+            bounded: EventChannel {
+                tx: bounded_tx,
+                rx: bounded_rx,
+            },
+            unbounded: EventChannel {
+                tx: unbounded_tx,
+                rx: unbounded_rx,
+            },
+        }))
     }
 
     #[instrument(skip_all, name="datatype_event_loop",
@@ -122,170 +134,36 @@ impl EventLoop {
             duid=%wired.core.attr.get_duid(),
         )
     )]
-    pub fn run(&self, wired: Arc<WiredDatatype>) {
-        let unbounded_rx = self.unbounded_rx.clone();
-        let bounded_rx = self.bounded_rx.clone();
+    pub fn run(self: &Arc<Self>, wired: Arc<WiredDatatype>) {
         let rt_handle = wired.core.attr.client_common.handle.clone();
-        let unbounded_tx = self.unbounded_tx.clone();
-        let bounded_tx = self.bounded_tx.clone();
-        let connectivity = &wired.core.attr.client_common.connectivity;
+        let bounded = self.bounded.clone();
+        let unbounded = self.unbounded.clone();
         let span = Span::current();
-        connectivity.register(wired.clone(), unbounded_tx.clone());
+        let event_loop = self.clone();
+
         rt_handle.spawn_blocking(move || {
+            event_loop.thread_id.get_or_init(|| thread::current().id());
+            drop(event_loop);
             span.in_scope(|| {
-                add_span_event!("start event_loop");
-                let mut loop_mode = LoopMode::Normal;
-                let mut backoff = None;
-                loop {
-                    let event = match Self::receive_event(
-                        &wired,
-                        &bounded_rx,
-                        &unbounded_rx,
-                        &mut loop_mode,
-                        &mut backoff,
-                    ) {
-                        Ok(event) => event,
-                        Err(err) => {
-                            wired.handle_error(err, RecoveryAction::Disable);
-                            continue;
-                        }
-                    };
-                    match event {
-                        Event::Stop(tx) => {
-                            add_span_event!("receive STOP");
-                            if tx.send(()).is_err() {
-                                error!("failed to respond STOP event");
-                            }
-                            break;
-                        }
-                        Event::PushTransaction { resp_tx, caller } => {
-                            let error = caller.in_scope(|| {
-                                Self::sync_until_complete(&wired, &unbounded_tx, &mut loop_mode)
-                            });
-                            if !matches!(loop_mode, LoopMode::BackOff) {
-                                backoff = None;
-                            }
-                            Self::process_blocking_resp(resp_tx, error);
-                        }
-                        Event::BackOff => {}
-                        Event::Notify(notify) => {
-                            if wired.handle_notification(notify) {
-                                // Best effort: drop if a PushTransaction is already queued.
-                                let _ = bounded_tx.try_send(Event::push_transaction(None));
-                            }
-                        }
-                    }
+                EventLoopRunner {
+                    wired: &wired,
+                    bounded: &bounded,
+                    unbounded: &unbounded,
+                    loop_mode: LoopMode::Normal,
+                    backoff: None,
                 }
-                add_span_event!("quiting event_loop");
+                .process_events();
             });
         });
-    }
-
-    /// Run consecutive PushPull pages for one request, allowing one immediate resubscription.
-    fn sync_until_complete(
-        wired: &Arc<WiredDatatype>,
-        unbounded_tx: &Sender<Event>,
-        loop_mode: &mut LoopMode,
-    ) -> Option<DatatypeError> {
-        if matches!(loop_mode, LoopMode::Stopped) {
-            return Some(InternalReason::EventLoop(msg::EVENT_LOOP_STOPPED.into()).into_error());
-        }
-
-        let mut resubscribed = false;
-        loop {
-            let mut failure = match wired.push_pull() {
-                Ok(true) => continue,
-                Ok(false) => {
-                    *loop_mode = LoopMode::Normal;
-                    return None;
-                }
-                Err(failure) => failure,
-            };
-
-            if failure.recovery == RecoveryAction::Resubscribe {
-                if !resubscribed {
-                    wired.handle_error(failure.error, failure.recovery);
-                    wired
-                        .core
-                        .attr
-                        .client_common
-                        .connectivity
-                        .register(wired.clone(), unbounded_tx.clone());
-                    resubscribed = true;
-                    continue;
-                }
-                failure.recovery = RecoveryAction::Disable;
-            }
-
-            *loop_mode = LoopMode::from(failure.recovery);
-            if matches!(loop_mode, LoopMode::BackOff) {
-                metrics::emit_backoff(&wired.core.attr);
-            }
-            wired.handle_error(failure.error.clone(), failure.recovery);
-            return Some(failure.error);
-        }
-    }
-
-    fn process_blocking_resp(
-        blocking_resp_tx: Option<oneshot::Sender<Option<DatatypeError>>>,
-        opt_datatype_error: Option<DatatypeError>,
-    ) {
-        if let Some(sender) = blocking_resp_tx {
-            if sender.send(opt_datatype_error).is_err() {
-                error!("failed to respond PushTransaction event");
-            }
-        }
-    }
-
-    #[instrument(skip_all)]
-    fn receive_event(
-        wired: &WiredDatatype,
-        bounded_rx: &Receiver<Event>,
-        unbounded_rx: &Receiver<Event>,
-        loop_mode: &mut LoopMode,
-        backoff: &mut Option<ExponentialBackoff>,
-    ) -> Result<Event, DatatypeError> {
-        let (push_if_needed, backoff_duration) = match loop_mode {
-            LoopMode::Normal => (true, None),
-            LoopMode::Stopped => (false, None),
-            LoopMode::BackOff => {
-                let backoff_iter = backoff.get_or_insert_with(Self::build_backoff);
-                let d = backoff_iter.next().unwrap_or(BACKOFF_MAX_DELAY);
-                (false, Some(d))
-            }
-        };
-
-        if push_if_needed && wired.push_if_needed() {
-            return Ok(Event::push_transaction(None));
-        }
-
-        let map_err = |e, ch: &str| {
-            let err_msg = msg::event_channel_stopped(ch, e);
-            with_err_out!(InternalReason::EventLoop(err_msg).into_error())
-        };
-
-        if let Some(duration) = backoff_duration {
-            add_span_event!(format!("enter backOff during {duration:?}"));
-            crossbeam_channel::select! {
-                // only unbounded_rx is allowed to receive events during backoff for STOP or explicit sync event
-                recv(unbounded_rx) -> event => event.map_err(|e| map_err(e, msg::UNBOUNDED_CHANNEL)),
-                default(duration) => {
-                    *loop_mode = LoopMode::Normal;
-                    Ok(Event::BackOff)
-                }
-            }
-        } else {
-            crossbeam_channel::select! {
-                recv(unbounded_rx) -> event => event.map_err(|e| map_err(e, msg::UNBOUNDED_CHANNEL)),
-                recv(bounded_rx) -> event => event.map_err(|e| map_err(e, msg::BOUNDED_CHANNEL)),
-            }
-        }
     }
 
     pub fn send_stop(&self) {
         let (tx, rx) = crossbeam_channel::bounded::<()>(1);
         match self.send_to_unbounded(Event::Stop(tx)) {
             Ok(_) => {
+                if self.thread_id.get() == Some(&thread::current().id()) {
+                    return;
+                }
                 if let Err(e) =
                     rx.recv_timeout(Duration::from_millis(DEFAULT_EVENT_LOOP_TIMEOUT_MS))
                 {
@@ -299,14 +177,15 @@ impl EventLoop {
     }
 
     fn send_to_unbounded(&self, ev: Event) -> Result<(), DatatypeError> {
-        self.unbounded_tx
+        self.unbounded
+            .tx
             .try_send(ev)
             .map_err(|e| with_err_out!(InternalReason::EventLoop(format!("{e:?}")).into_error()))
     }
 
     fn send_to_bounded(&self, ev: Event) -> Result<(), DatatypeError> {
         let ev_str = format!("{ev}");
-        self.bounded_tx.try_send(ev).map_err(|e| {
+        self.bounded.tx.try_send(ev).map_err(|e| {
             add_span_event!(ev_str, "result"=>"fail");
             InternalReason::EventLoop(format!("{e:?}")).into_error()
         })?;
@@ -332,6 +211,189 @@ impl EventLoop {
                 Err(e) => Err(InternalReason::EventLoop(msg::response_failed(&e)).into_error()),
             }
         })
+    }
+}
+
+struct EventLoopRunner<'a> {
+    wired: &'a Arc<WiredDatatype>,
+    bounded: &'a EventChannel,
+    unbounded: &'a EventChannel,
+    loop_mode: LoopMode,
+    backoff: Option<ExponentialBackoff>,
+}
+
+impl EventLoopRunner<'_> {
+    fn process_events(mut self) {
+        add_span_event!("start event_loop");
+        loop {
+            let event = match self.receive_event() {
+                Ok(event) => event,
+                Err(err) => {
+                    self.wired.handle_error(err, RecoveryAction::Disable);
+                    continue;
+                }
+            };
+
+            if self.dispatch_event(event).is_break() {
+                break;
+            }
+        }
+        add_span_event!("quiting event_loop");
+    }
+
+    fn dispatch_event(&mut self, event: Event) -> ControlFlow<()> {
+        match event {
+            Event::Stop(tx) => {
+                add_span_event!("receive STOP");
+                // The last handle can drop on this loop, without waiting for an acknowledgement.
+                let _ = tx.send(());
+                return ControlFlow::Break(());
+            }
+            Event::PushTransaction { resp_tx, caller } => {
+                let result = caller.in_scope(|| self.sync_until_complete());
+                if !matches!(self.loop_mode, LoopMode::BackOff) {
+                    self.backoff = None;
+                }
+                Self::process_blocking_resp(resp_tx, result.err());
+            }
+            Event::BackOff => {}
+            Event::Notify(Notification::DatatypeDeleted { sub_gen }) => {
+                if self.wired.handle_deleted(sub_gen) {
+                    self.loop_mode = LoopMode::Stopped;
+                }
+            }
+            Event::Notify(Notification::Pushed(notify)) => {
+                if self.wired.handle_push_notification(notify) {
+                    // Best effort: drop if a PushTransaction is already queued.
+                    let _ = self.bounded.tx.try_send(Event::push_transaction(None));
+                }
+            }
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Run consecutive PushPull pages for one request, allowing one immediate resubscription.
+    fn sync_until_complete(&mut self) -> Result<(), DatatypeError> {
+        if matches!(self.loop_mode, LoopMode::Stopped) {
+            return Err(InternalReason::EventLoop(msg::EVENT_LOOP_STOPPED.into()).into_error());
+        }
+
+        let mut resubscribed = false;
+        loop {
+            match self.wired.push_pull() {
+                Ok(NextSyncAction::Continue) => {}
+                Ok(NextSyncAction::Finish) => {
+                    self.loop_mode = LoopMode::Normal;
+                    return Ok(());
+                }
+                Err(failure) => self.recover_sync_failure(failure, &mut resubscribed)?,
+            }
+        }
+    }
+
+    fn recover_sync_failure(
+        &mut self,
+        failure: DatatypeErrorWithAction,
+        resubscribed: &mut bool,
+    ) -> Result<(), DatatypeError> {
+        if failure.recovery != RecoveryAction::Resubscribe {
+            return Err(self.finish_sync_failure(failure));
+        }
+
+        let recovery = if *resubscribed {
+            RecoveryAction::Disable
+        } else {
+            RecoveryAction::Resubscribe
+        };
+        if !self
+            .wired
+            .try_apply_subscription_recovery(&failure.error, recovery)
+        {
+            return Ok(());
+        }
+        if *resubscribed {
+            self.loop_mode = LoopMode::Stopped;
+            return Err(failure.error);
+        }
+
+        match self.wired.register(&self.unbounded.tx) {
+            Ok(()) => {
+                *resubscribed = true;
+                Ok(())
+            }
+            Err(error) => Err(self.finish_sync_failure(DatatypeErrorWithAction::new(
+                error.to_datatype_error(),
+                RecoveryAction::Disable,
+            ))),
+        }
+    }
+
+    fn finish_sync_failure(&mut self, failure: DatatypeErrorWithAction) -> DatatypeError {
+        self.loop_mode = LoopMode::from(failure.recovery);
+        if matches!(self.loop_mode, LoopMode::BackOff) {
+            metrics::emit_backoff(&self.wired.core.attr);
+        }
+        self.wired
+            .handle_error(failure.error.clone(), failure.recovery);
+        failure.error
+    }
+
+    fn process_blocking_resp(
+        blocking_resp_tx: Option<oneshot::Sender<Option<DatatypeError>>>,
+        opt_datatype_error: Option<DatatypeError>,
+    ) {
+        if let Some(sender) = blocking_resp_tx {
+            if sender.send(opt_datatype_error).is_err() {
+                error!("failed to respond PushTransaction event");
+            }
+        }
+    }
+
+    #[instrument(skip_all)]
+    fn receive_event(&mut self) -> Result<Event, DatatypeError> {
+        let (push_if_needed, backoff_duration) = match self.loop_mode {
+            LoopMode::Normal => (true, None),
+            LoopMode::Stopped => (false, None),
+            LoopMode::BackOff => {
+                let backoff_iter = self.backoff.get_or_insert_with(Self::build_backoff);
+                let d = backoff_iter.next().unwrap_or(BACKOFF_MAX_DELAY);
+                (false, Some(d))
+            }
+        };
+
+        if push_if_needed && self.wired.push_if_needed() {
+            return Ok(Event::push_transaction(None));
+        }
+
+        let map_err = |e, ch: &str| {
+            let err_msg = msg::event_channel_stopped(ch, e);
+            with_err_out!(InternalReason::EventLoop(err_msg).into_error())
+        };
+
+        if let Some(duration) = backoff_duration {
+            add_span_event!(format!("enter backOff during {duration:?}"));
+            crossbeam_channel::select! {
+                // Only the unbounded channel is allowed to receive events during backoff for STOP or explicit sync event
+                recv(self.unbounded.rx) -> event => event.map_err(|e| map_err(e, msg::UNBOUNDED_CHANNEL)),
+                default(duration) => {
+                    self.loop_mode = LoopMode::Normal;
+                    Ok(Event::BackOff)
+                }
+            }
+        } else {
+            crossbeam_channel::select! {
+                recv(self.unbounded.rx) -> event => event.map_err(|e| map_err(e, msg::UNBOUNDED_CHANNEL)),
+                recv(self.bounded.rx) -> event => event.map_err(|e| map_err(e, msg::BOUNDED_CHANNEL)),
+            }
+        }
+    }
+
+    fn build_backoff() -> ExponentialBackoff {
+        ExponentialBuilder::new()
+            .with_min_delay(BACKOFF_MIN_DELAY)
+            .with_max_delay(BACKOFF_MAX_DELAY)
+            .without_max_times()
+            .build()
     }
 }
 

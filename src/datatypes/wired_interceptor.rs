@@ -11,6 +11,7 @@ pub type AfterPullFn =
 pub struct WiredInterceptor {
     before_push: RwLock<Box<BeforePushFn>>,
     after_pull: RwLock<Box<AfterPullFn>>,
+    after_push_pull: RwLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl WiredInterceptor {
@@ -18,6 +19,7 @@ impl WiredInterceptor {
         Arc::new(Self {
             before_push: RwLock::new(Box::new(|_push| {})),
             after_pull: RwLock::new(Box::new(|_pull| Ok(()))),
+            after_push_pull: RwLock::new(Box::new(|| {})),
         })
     }
 
@@ -43,6 +45,14 @@ impl WiredInterceptor {
         pull: &mut PushPullPack,
     ) -> Result<(), DatatypeErrorWithAction> {
         (self.after_pull.read())(pull)
+    }
+
+    pub(crate) fn set_after_push_pull(&self, f: impl Fn() + Send + Sync + 'static) {
+        *self.after_push_pull.write() = Box::new(f);
+    }
+
+    pub(crate) fn after_push_pull(&self) {
+        (self.after_push_pull.read())();
     }
 }
 

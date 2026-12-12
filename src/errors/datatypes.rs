@@ -90,6 +90,8 @@ pub enum ServerRejectReason {
     CreateFailed(String),
     /// The requested resource does not exist or has an incompatible type.
     ResourceNotFound(String),
+    /// The datatype was deleted, so the old subscription cannot recover.
+    ResourceDeleted,
     /// The server-side subscription entry is missing (e.g., server restarted and lost state).
     MissingSubscription(String),
     /// The push violated the wire protocol (e.g., unexpected state transition, type mismatch).
@@ -102,6 +104,7 @@ impl Display for ServerRejectReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (prefix, detail) = match self {
             Self::CreateFailed(detail) => (sync_msg::CREATE_FAILED_PREFIX, detail),
+            Self::ResourceDeleted => return f.write_str(sync_msg::RESOURCE_DELETED),
             Self::ResourceNotFound(detail) => (sync_msg::RESOURCE_NOT_FOUND_PREFIX, detail),
             Self::MissingSubscription(detail) => (sync_msg::MISSING_SUBSCRIPTION_PREFIX, detail),
             Self::ProtocolViolation(detail) => (sync_msg::PROTOCOL_VIOLATION_PREFIX, detail),
@@ -292,9 +295,7 @@ impl Eq for DatatypeError {}
 /// - datatype side effect: `MutableDatatype::apply_action()`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecoveryAction {
-    /// Notify the `on_error` handler only; no state change and no scheduling change.
-    ///
-    /// Reserved: no producer yet.
+    /// Notify the `on_error` handler without applying a recovery transition.
     NotifyOnly,
     /// Transient failure: retry sync with exponential backoff; the datatype is untouched.
     RetryWithBackOff,

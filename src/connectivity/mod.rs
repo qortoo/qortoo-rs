@@ -23,7 +23,12 @@ pub trait Connectivity: Send + Sync + Debug {
         collection: &str,
         cuid: &Cuid,
     ) -> Result<Arc<CollectionInfo>, ConnectivityError>;
-    fn register(&self, wired: Arc<WiredDatatype>, sender: Sender<Event>);
+    /// Registers a datatype and a sender for backend `Event::Notify` messages.
+    fn register(
+        &self,
+        wired: Arc<WiredDatatype>,
+        sender: Sender<Event>,
+    ) -> Result<(), ConnectivityError>;
     /// Exchanges progress and transactions. Shared backends own subscription snapshots,
     /// including their accepted server sequence and clock, independently of client state.
     fn push_pull(&self, ppp: &PushPullPack) -> Result<PushPullPack, ConnectivityError>;

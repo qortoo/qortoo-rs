@@ -22,6 +22,7 @@ use crate::{
         wired::WiredDatatype,
     },
     errors::{
+        connectivity::ConnectivityError,
         datatypes::{DatatypeError, RecoveryAction},
         messages::datatype as msg,
         with_err_out,
@@ -200,6 +201,26 @@ impl Datatype for TransactionalDatatype {
         Ok(())
     }
 
+    fn delete(&self) -> Result<(), DatatypeError> {
+        self.check_not_transaction_owner(msg::DELETE_ON_TRANSACTION_OWNER)?;
+        if self.core.attr.is_readonly {
+            return Err(DatatypeError::ReadonlyViolation);
+        }
+        let _transaction = self.core.tx_mutex.lock();
+        let (result, mut effects) = self.core.prepare_state_effects(|mutable| {
+            if mutable.get_state() == DatatypeState::Deleting {
+                return Ok(());
+            }
+            self.check_subscribed_state(mutable.get_state(), msg::DELETE_OPERATION)?;
+            mutable.set_state(DatatypeState::Deleting);
+            Ok(())
+        });
+        result?;
+        effects.dispatch();
+        self.event_loop.send_push_transaction_with_best_effort();
+        Ok(())
+    }
+
     fn set_handler(&self, id: usize, handler: DatatypeHandler) {
         let replaced = self.core.mutable.write().set_handler(id, handler);
         drop(replaced);
@@ -221,10 +242,13 @@ impl TransactionalDatatype {
         attr: Arc<Attribute>,
         state: DatatypeState,
         handlers: BTreeMap<usize, DatatypeHandler>,
-    ) -> Arc<Self> {
-        let event_loop = EventLoop::new_arc(attr.client_common.connectivity.clone());
+    ) -> Result<Arc<Self>, ConnectivityError> {
+        let core = DatatypeCore::new_arc(attr.clone(), state, handlers);
+        let wired = Arc::new(WiredDatatype::new(core.clone()));
+        let event_loop = EventLoop::new_registered(&wired)?;
+
         let arc_td = Arc::new(Self {
-            core: DatatypeCore::new_arc(attr.clone(), state, handlers),
+            core,
             event_loop: event_loop.clone(),
             active_tx_ctx: Default::default(),
             #[cfg(test)]
@@ -232,20 +256,13 @@ impl TransactionalDatatype {
         });
 
         attr.set_transactional(Arc::downgrade(&arc_td));
-        let span = Span::current();
-        span.in_scope(|| {
-            event_loop.run(arc_td.get_wired_datatype());
-        });
-        arc_td
+        Span::current().in_scope(|| event_loop.run(wired));
+        Ok(arc_td)
     }
 
     /// Borrows the CRDT under the datatype read lock.
     pub(crate) fn read_crdt(&self) -> MappedRwLockReadGuard<'_, Crdt> {
         RwLockReadGuard::map(self.core.mutable.read(), |mutable| &mutable.crdt)
-    }
-
-    fn get_wired_datatype(&self) -> Arc<WiredDatatype> {
-        Arc::new(WiredDatatype::new(self.core.clone()))
     }
 
     /// Checks whether this datatype is writable based on its readonly flag and state.
@@ -274,17 +291,18 @@ impl TransactionalDatatype {
         if self.core.mutable.read().get_state() == DatatypeState::Disabled {
             return Err(DatatypeError::NotWritable(msg::SYNC_DISABLED.to_owned()));
         }
-        // Response application uses the local transaction gate. Waiting for a
-        // synchronous response from inside that transaction would form a cycle.
+        self.check_not_transaction_owner(msg::SYNC_ON_TRANSACTION_OWNER)
+    }
+
+    // A thread holding the transaction gate cannot wait for sync or deletion.
+    fn check_not_transaction_owner(&self, message: &str) -> Result<(), DatatypeError> {
         if self
             .active_tx_ctx
             .read()
             .as_ref()
             .is_some_and(|active| active.owner_thread == thread::current().id())
         {
-            return Err(DatatypeError::Disallowed(
-                msg::SYNC_ON_TRANSACTION_OWNER.to_owned(),
-            ));
+            return Err(DatatypeError::Disallowed(message.into()));
         }
         Ok(())
     }
@@ -313,6 +331,8 @@ impl TransactionalDatatype {
     ) -> Result<R, DatatypeError> {
         self.check_writable()?;
         self.with_local_transaction(self.begin_transaction(tx_ctx)?, || {
+            // The state may have changed while waiting for the transaction gate.
+            self.check_writable()?;
             // Release the mutable write lock before the transaction guard performs cleanup.
             action(&mut self.core.mutable.write())
         })
@@ -550,7 +570,8 @@ mod tests_transactional {
                 manual_map_attribute(),
                 DatatypeState::Subscribed,
                 Default::default(),
-            );
+            )
+            .unwrap();
             datatype
                 .execute_local_operation_as_tx(
                     Default::default(),
@@ -639,7 +660,8 @@ mod tests_transactional {
             manual_map_attribute(),
             DatatypeState::Subscribed,
             Default::default(),
-        );
+        )
+        .unwrap();
         datatype
             .execute_local_operation_as_tx(
                 Default::default(),
@@ -706,7 +728,8 @@ mod tests_transactional {
             manual_map_attribute(),
             DatatypeState::Subscribed,
             Default::default(),
-        );
+        )
+        .unwrap();
         let barrier = Arc::new(Barrier::new(8));
         let workers: Vec<_> = (0..8)
             .map(|value| {
@@ -748,7 +771,8 @@ mod tests_transactional {
     #[test]
     fn can_reject_sync_on_the_local_transaction_owner_thread() {
         let attr = new_attribute!(DataType::Counter);
-        let datatype = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let datatype =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         let TransactionAdmission::Started(_transaction) = datatype
             .begin_transaction(Arc::new(TransactionContext::new("active")))
             .unwrap()
@@ -857,7 +881,8 @@ mod tests_transactional {
             manual_counter_attribute(),
             Default::default(),
             Default::default(),
-        );
+        )
+        .unwrap();
         let context = Arc::new(TransactionContext::new("outer"));
         datatype
             .do_transaction(context.clone(), || {
@@ -950,7 +975,8 @@ mod tests_transactional {
         #[case] explicit_waiter: bool,
     ) {
         let attr = manual_counter_attribute();
-        let datatype = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let datatype =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         let context = Arc::new(TransactionContext::default());
         let TransactionAdmission::Started(mut owner) =
             datatype.begin_transaction(context.clone()).unwrap()
@@ -1035,7 +1061,8 @@ mod tests_transactional {
         const OPERATIONS_PER_WORKER: usize = 16;
         const TOTAL_OPERATIONS: usize = WORKERS * OPERATIONS_PER_WORKER;
         let attr = manual_counter_attribute();
-        let datatype = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let datatype =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         let context = Arc::new(TransactionContext::new("shared"));
         let result = catch_unwind(AssertUnwindSafe(|| {
             datatype.do_transaction(context.clone(), || {
@@ -1156,7 +1183,8 @@ mod tests_transactional {
         #[case] outcome: TransactionOutcome,
     ) {
         let attr = manual_counter_attribute();
-        let datatype = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let datatype =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let (owner_done_tx, owner_done_rx) = mpsc::channel();
@@ -1254,7 +1282,8 @@ mod tests_transactional {
     #[test]
     fn can_release_standalone_locks_after_operation_failure() {
         let attr = new_attribute!(DataType::Counter);
-        let datatype = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let datatype =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         assert!(
             datatype
                 .execute_local_operation_as_tx(
@@ -1291,7 +1320,8 @@ mod tests_transactional {
     ) {
         let attr = manual_counter_attribute();
         let datatype =
-            TransactionalDatatype::new_arc(attr, DatatypeState::Subscribed, Default::default());
+            TransactionalDatatype::new_arc(attr, DatatypeState::Subscribed, Default::default())
+                .unwrap();
         datatype
             .execute_local_operation_as_tx(Default::default(), Operation::new_counter_increase(3))
             .unwrap();
@@ -1362,7 +1392,8 @@ mod tests_transactional {
     #[case(false)]
     fn can_resolve_transaction_after_operation_error(#[case] propagate: bool) {
         let attr = new_attribute!(DataType::Counter);
-        let datatype = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let datatype =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         let context = Arc::new(TransactionContext::new("operation_error"));
         let result = datatype.do_transaction(context.clone(), || {
             datatype.execute_local_operation_as_tx(
@@ -1398,7 +1429,8 @@ mod tests_transactional {
     #[test]
     fn can_finish_empty_transaction_without_enqueue() {
         let attr = new_attribute!(DataType::Counter);
-        let datatype = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let datatype =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         datatype.core.mutable.write().push_buffer.option = Arc::new(DatatypeOption {
             max_mem_size_of_push_buffer: 0,
         });
@@ -1422,7 +1454,8 @@ mod tests_transactional {
     #[instrument]
     fn can_rollback_on_enqueue_failure() {
         let attr = manual_counter_attribute();
-        let tx_dt = TransactionalDatatype::new_arc(attr, Default::default(), Default::default());
+        let tx_dt =
+            TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
         let tx_ctx = Arc::new(TransactionContext::new("non_sequential_cseq"));
 
         let tx_dt_in_tx = tx_dt.clone();
