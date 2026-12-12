@@ -1,4 +1,7 @@
-use std::fmt::{Debug, Formatter};
+use std::{
+    fmt::{Debug, Formatter},
+    sync::Arc,
+};
 
 use derive_more::Display;
 
@@ -8,11 +11,11 @@ use crate::operations::Operation;
 #[derive(Clone, Display, PartialEq, Eq)]
 #[display("(size:{})", value.len())]
 pub struct VariableSetBody {
-    pub value: Box<[u8]>,
+    pub value: Arc<[u8]>,
 }
 
 impl VariableSetBody {
-    pub fn new(value: Box<[u8]>) -> Self {
+    pub fn new(value: Arc<[u8]>) -> Self {
         Self { value }
     }
 }
@@ -36,7 +39,7 @@ impl OperationBodyProperties for VariableSetBody {
 }
 
 impl Operation {
-    pub fn new_variable_set(value: Box<[u8]>) -> Self {
+    pub fn new_variable_set(value: Arc<[u8]>) -> Self {
         Self::new(OperationBody::VariableSet(VariableSetBody::new(value)))
     }
 }
@@ -47,7 +50,7 @@ mod tests_variable_set_body {
 
     #[test]
     fn can_create_a_variable_set_operation() {
-        let payload = br#"{"name":"qortoo"}"#.to_vec().into_boxed_slice();
+        let payload: Arc<[u8]> = br#"{"name":"qortoo"}"#.as_slice().into();
         let payload_size = payload.len() as u64;
         let op = Operation::new_variable_set(payload.clone());
         assert!(!format!("{op:?}").contains("qortoo"));
@@ -61,7 +64,7 @@ mod tests_variable_set_body {
 
     #[test]
     fn can_hide_variable_payload_from_display_and_debug() {
-        let payload = br#"{"secret":"do-not-log"}"#.to_vec().into_boxed_slice();
+        let payload: Arc<[u8]> = br#"{"secret":"do-not-log"}"#.as_slice().into();
         let payload_size = payload.len();
         let body = VariableSetBody::new(payload);
 

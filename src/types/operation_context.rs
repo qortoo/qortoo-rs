@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 
 use crate::{
     DatatypeError,
@@ -6,6 +6,8 @@ use crate::{
     operations::{Operation, body::OperationBody},
     types::{timestamp::Timestamp, uid::Cuid},
 };
+
+type MapInput<'a> = (&'a Arc<str>, Option<&'a Arc<[u8]>>);
 
 /// Execution-time view of an operation and its complete precedence metadata.
 ///
@@ -53,19 +55,19 @@ impl<'a> OperationContext<'a> {
         }
     }
 
-    pub(crate) fn variable_input(&self) -> Result<&'a [u8], DatatypeError> {
+    pub(crate) fn variable_input(&self) -> Result<&'a Arc<[u8]>, DatatypeError> {
         match self.body() {
-            OperationBody::VariableSet(body) => Ok(body.value.as_ref()),
+            OperationBody::VariableSet(body) => Ok(&body.value),
             _ => Err(
                 InternalReason::ExecuteOperation(msg::UNSUPPORTED_OPERATION.into()).into_error(),
             ),
         }
     }
 
-    pub(crate) fn map_input(&self) -> Result<(&'a str, Option<&'a [u8]>), DatatypeError> {
+    pub(crate) fn map_input(&self) -> Result<MapInput<'a>, DatatypeError> {
         match self.body() {
-            OperationBody::MapPut(body) => Ok((body.key.as_str(), Some(body.value.as_ref()))),
-            OperationBody::MapRemove(body) => Ok((body.key.as_str(), None)),
+            OperationBody::MapPut(body) => Ok((&body.key, Some(&body.value))),
+            OperationBody::MapRemove(body) => Ok((&body.key, None)),
             _ => Err(
                 InternalReason::ExecuteOperation(msg::UNSUPPORTED_OPERATION.into()).into_error(),
             ),

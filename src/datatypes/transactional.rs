@@ -545,7 +545,7 @@ mod tests_transactional {
                 .map(|bytes| decode_json_value(&bytes))
                 .transpose()?;
             let op = match value {
-                Some(value) => Operation::new_map_put(key.into(), Box::from(value)),
+                Some(value) => Operation::new_map_put(key.into(), value.into()),
                 None => Operation::new_map_remove(key.into()),
             };
             mutable.execute_local_operation(op)?;
@@ -575,14 +575,14 @@ mod tests_transactional {
             datatype
                 .execute_local_operation_as_tx(
                     Default::default(),
-                    Operation::new_map_put("raw".into(), raw.clone().into_boxed_slice()),
+                    Operation::new_map_put("raw".into(), raw.as_slice().into()),
                 )
                 .unwrap();
             let context = Arc::new(TransactionContext::new("conversion"));
             let result = datatype.do_transaction(context.clone(), || {
                 datatype.execute_local_operation_as_tx(
                     context.clone(),
-                    Operation::new_map_put("earlier".into(), Box::from(b"true".as_slice())),
+                    Operation::new_map_put("earlier".into(), b"true".as_slice().into()),
                 )?;
                 let (id, snapshot) = {
                     let mutable = datatype.core.mutable.read();
@@ -665,7 +665,7 @@ mod tests_transactional {
         datatype
             .execute_local_operation_as_tx(
                 Default::default(),
-                Operation::new_map_put("key".into(), Box::from(b"null".as_slice())),
+                Operation::new_map_put("key".into(), b"null".as_slice().into()),
             )
             .unwrap();
         let (snapshot, id, buffer_size, option) = {
@@ -692,7 +692,7 @@ mod tests_transactional {
             )?;
             datatype.execute_local_operation_as_tx(
                 context.clone(),
-                Operation::new_map_put("new".into(), Box::from(b"1".as_slice())),
+                Operation::new_map_put("new".into(), b"1".as_slice().into()),
             )?;
             datatype.execute_local_operation_as_tx(
                 context.clone(),

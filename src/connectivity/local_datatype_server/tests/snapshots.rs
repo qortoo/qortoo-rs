@@ -264,9 +264,9 @@ fn can_apply_snapshot_policy_for_each_available_writer_and_datatype() {
                 let mut create = PushPullPack::new(&attr, DatatypeState::Creating);
                 let operation = match kind {
                     DataType::Counter => Operation::new_counter_increase(7),
-                    DataType::Variable => Operation::new_variable_set(Box::from(b"[7]".as_slice())),
+                    DataType::Variable => Operation::new_variable_set(b"[7]".as_slice().into()),
                     DataType::Map => {
-                        Operation::new_map_put("key".into(), Box::from(b"null".as_slice()))
+                        Operation::new_map_put("key".into(), b"null".as_slice().into())
                     }
                 };
                 create.transactions = vec![transaction(&create.cuid, 1, operation)];
@@ -314,7 +314,7 @@ fn can_keep_subscription_progress_when_snapshot_capture_fails() {
     create.transactions = vec![transaction(
         &create.cuid,
         1,
-        Operation::new_variable_set(Box::from(b"null".as_slice())),
+        Operation::new_variable_set(b"null".as_slice().into()),
     )];
     assert!(server.process(&create, false).unwrap().error.is_none());
     let previous = server.synced.checkpoints[&create.cuid].clone();
@@ -322,7 +322,7 @@ fn can_keep_subscription_progress_when_snapshot_capture_fails() {
     let pruned = server.synced.sseq_history_pruned;
     let gc_safe = server.synced.sseq_gc_safe;
     let mut invalid = Crdt::new(DataType::Variable);
-    let mut operation = Operation::new_variable_set(Box::from(b"not-json".as_slice()));
+    let mut operation = Operation::new_variable_set(b"not-json".as_slice().into());
     operation.set_lamport(1);
     invalid
         .execute_remote_operation(

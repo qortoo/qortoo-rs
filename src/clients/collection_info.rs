@@ -45,7 +45,7 @@ impl CollectionInfo {
                     self.max_value_bytes,
                 ));
             }
-            if self.forbidden_keys.contains(&put.key) {
+            if self.forbidden_keys.iter().any(|key| key == &*put.key) {
                 return Err(write_msg::COLLECTION_FORBIDDEN_KEY.to_owned());
             }
         }

@@ -542,3 +542,66 @@ fn can_exclude_registration_only_handles_from_applied_progress() {
             .is_none()
     );
 }
+
+#[test]
+fn can_share_variable_value_across_writer_history_and_peer() {
+    use crate::{datatypes::datatype::DatatypeBlanket, operations::body::OperationBody};
+
+    let fixture = TestFixture::new(get_test_ids!());
+    let writer = fixture.client("writer");
+    let peer = fixture.client("peer");
+    let variable = writer
+        .create_datatype(fixture.key.clone())
+        .build_variable()
+        .unwrap();
+    variable.sync().unwrap();
+    let observed = peer
+        .subscribe_datatype(fixture.key.clone())
+        .with_readonly()
+        .build_variable()
+        .unwrap();
+    observed.sync().unwrap();
+
+    let raw = br#" { "value" : 42 } "#;
+    assert_eq!(&*variable.set_raw(raw).unwrap(), b"null");
+    let writer_value = variable
+        .get_core()
+        .read_crdt()
+        .as_variable()
+        .unwrap()
+        .shared_value();
+    let (send, receive) = mpsc::channel();
+    fixture.interceptor(&writer).set_before_push(move |push| {
+        send.send(push.transactions[0].clone()).unwrap();
+    });
+    variable.sync().unwrap();
+    let request = receive.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert_eq!(request.sseq, 0);
+    let OperationBody::VariableSet(request_body) = &request.operations[0].body else {
+        panic!("expected the variable write");
+    };
+    let resource = fixture.server();
+    {
+        let server = resource.read();
+        let accepted = server.synced.history.back().unwrap();
+        let OperationBody::VariableSet(accepted_body) = &accepted.operations[0].body else {
+            panic!("expected the accepted variable write");
+        };
+        assert_eq!(accepted.sseq, 1);
+        assert!(Arc::ptr_eq(&writer_value, &request_body.value));
+        assert!(Arc::ptr_eq(&writer_value, &accepted_body.value));
+        assert!(Arc::ptr_eq(
+            &writer_value,
+            &server.synced.crdt.as_variable().unwrap().shared_value()
+        ));
+    }
+    observed.sync().unwrap();
+    let peer_value = observed
+        .get_core()
+        .read_crdt()
+        .as_variable()
+        .unwrap()
+        .shared_value();
+    assert!(Arc::ptr_eq(&writer_value, &peer_value));
+    assert_eq!(&*peer_value, raw);
+}

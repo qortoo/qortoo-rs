@@ -1,4 +1,7 @@
-use std::fmt::{Debug, Formatter};
+use std::{
+    fmt::{Debug, Formatter},
+    sync::Arc,
+};
 
 use derive_more::Display;
 
@@ -8,14 +11,14 @@ use crate::operations::Operation;
 #[derive(Clone, Display, PartialEq, Eq)]
 #[display("(key_size:{}, value_size:{})", key.len(), value.len())]
 pub struct MapPutBody {
-    pub key: String,
-    pub value: Box<[u8]>,
+    pub key: Arc<str>,
+    pub value: Arc<[u8]>,
 }
 
 #[derive(Clone, Display, PartialEq, Eq)]
 #[display("(key_size:{})", key.len())]
 pub struct MapRemoveBody {
-    pub key: String,
+    pub key: Arc<str>,
 }
 
 impl Debug for MapPutBody {
@@ -56,11 +59,11 @@ impl OperationBodyProperties for MapRemoveBody {
 }
 
 impl Operation {
-    pub fn new_map_put(key: String, value: Box<[u8]>) -> Self {
+    pub fn new_map_put(key: Arc<str>, value: Arc<[u8]>) -> Self {
         Self::new(OperationBody::MapPut(MapPutBody { key, value }))
     }
 
-    pub fn new_map_remove(key: String) -> Self {
+    pub fn new_map_remove(key: Arc<str>) -> Self {
         Self::new(OperationBody::MapRemove(MapRemoveBody { key }))
     }
 }

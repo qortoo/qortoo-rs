@@ -581,9 +581,7 @@ fn can_configure_server_collection_checks_independently(
         malformed.error
     );
 
-    let value = serde_json::to_vec(&"x".repeat(10_000))
-        .unwrap()
-        .into_boxed_slice();
+    let value: Arc<[u8]> = serde_json::to_vec(&"x".repeat(10_000)).unwrap().into();
     request.transactions = tx_with(Operation::new_map_put("forbidden".into(), value.clone()));
     let response = backend.push_pull(&request).unwrap();
     if let Some(detail) = expected_policy_error {

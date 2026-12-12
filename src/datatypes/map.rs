@@ -81,7 +81,7 @@ impl Map {
     ) -> Result<Option<Value>, DatatypeError> {
         let encoded = encode_json_value(value)?;
         validate_json_str(&encoded)?;
-        self.write_with_previous_value(key, Operation::new_map_put(key.into(), encoded))
+        self.write_with_previous_value(key, Operation::new_map_put(key.into(), encoded.into()))
     }}
 
     datatype_instrument! {
