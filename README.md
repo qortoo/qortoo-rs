@@ -12,7 +12,8 @@ dependency; `qortoo-go`'s CI does exactly this.
 
 ## Features
 
-- **CRDT Datatypes**: [`Counter`](docs/counter.md) and [`Variable`](docs/variable.md) (last-write-wins), with more planned
+- **CRDT Datatypes**: [`Counter`](docs/counter.md), [`Variable`](docs/variable.md)
+  for a JSON value, and [`Map`](docs/map.md) for independently updated JSON values by key
 - **Transaction Support**: Atomic transactions with automatic rollback on failure
 - **Read-Only Mode**: Create read-only datatypes for observation without modification
 - **Event Loop System**: Priority-based event processing with graceful shutdown
@@ -34,11 +35,16 @@ dependency; `qortoo-go`'s CI does exactly this.
 
 ## Quick Start
 
-```rust
-use qortoo::Client;
+This example uses two clients in one process with the default Cargo features.
 
-// Create a client
-let client = Client::builder("my-collection", "my-client")
+```rust
+use qortoo::{Client, Datatype, LocalConnectivity};
+
+let connectivity = LocalConnectivity::new_arc();
+connectivity.set_realtime(false);
+
+let client = Client::builder("my-collection", "writer")
+    .with_connectivity(connectivity.clone())
     .build_and_open()
     .unwrap();
 
@@ -60,15 +66,24 @@ counter.transaction("batch", |c| {
 }).unwrap();
 assert_eq!(counter.get_value(), 21);
 
-// Create a read-only counter for observation
-let readonly_counter = client
-    .subscribe_datatype("observed-counter")
-    .with_readonly()
-    .build_counter()
-    .unwrap();
+// Write a Map entry and sync it before the second client subscribes
+let settings = client.create_datatype("settings").build_map().unwrap();
+settings.put("theme", "dark").unwrap();
+settings.sync().unwrap();
 
-// Write operations fail on read-only datatypes
-assert!(readonly_counter.increase().is_err());
+let reader = Client::builder("my-collection", "reader")
+    .with_connectivity(connectivity)
+    .build_and_open()
+    .unwrap();
+let observed = reader
+    .subscribe_datatype("settings")
+    .with_readonly()
+    .build_map()
+    .unwrap();
+observed.sync().unwrap();
+
+assert_eq!(observed.get::<String>("theme").unwrap().as_deref(), Some("dark"));
+assert!(observed.put("theme", "light").is_err());
 ```
 
 ## Feature Flags
