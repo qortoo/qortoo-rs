@@ -7,6 +7,7 @@ use crate::{
         common::Attribute, datatype::DatatypeBlanket, option::DatatypeOption,
         transactional::TransactionalDatatype,
     },
+    errors::connectivity::ConnectivityError,
     types::common::ArcStr,
 };
 
@@ -52,7 +53,7 @@ impl DatatypeSet {
         }
     }
 
-    pub(crate) fn get_core_id(&self) -> usize {
+    pub(crate) fn instance_addr(&self) -> usize {
         match self {
             DatatypeSet::Counter(cnt) => cnt.get_core() as *const TransactionalDatatype as usize,
             DatatypeSet::Variable(var) => var.get_core() as *const TransactionalDatatype as usize,
@@ -65,6 +66,15 @@ impl DatatypeSet {
             DatatypeSet::Counter(cnt) => cnt.unsubscribe(),
             DatatypeSet::Variable(var) => var.unsubscribe(),
             DatatypeSet::Map(map) => map.unsubscribe(),
+        }
+    }
+
+    /// Schedules deletion of the entire subscribed datatype.
+    pub fn delete(&self) -> Result<(), crate::DatatypeError> {
+        match self {
+            Self::Counter(counter) => counter.delete(),
+            Self::Variable(variable) => variable.delete(),
+            Self::Map(map) => map.delete(),
         }
     }
 
@@ -105,7 +115,7 @@ impl DatatypeSet {
         option: DatatypeOption,
         is_readonly: bool,
         handlers: BTreeMap<usize, crate::DatatypeHandler>,
-    ) -> Self {
+    ) -> Result<Self, ConnectivityError> {
         let attr = Arc::new(Attribute::new(
             key,
             r#type,
@@ -113,7 +123,7 @@ impl DatatypeSet {
             option,
             is_readonly,
         ));
-        Self::from_core(TransactionalDatatype::new_arc(attr, state, handlers))
+        TransactionalDatatype::new_arc(attr, state, handlers).map(Self::from_core)
     }
 
     pub(crate) fn from_core(datatype: Arc<TransactionalDatatype>) -> Self {
@@ -167,7 +177,8 @@ mod tests_datatype_set {
             Default::default(),
             false,
             Default::default(),
-        );
+        )
+        .unwrap();
         let ds2 = ds1.clone();
         let cnt1 = ds1.into_counter().unwrap();
         let cnt2 = ds2.into_counter().unwrap();
@@ -211,7 +222,8 @@ mod tests_datatype_set {
             Default::default(),
             false,
             Default::default(),
-        );
+        )
+        .unwrap();
         assert_eq!(ds.get_type(), DataType::Variable);
         assert_eq!(ds.get_state(), DatatypeState::Creating);
         assert!(ds.into_variable().is_some());

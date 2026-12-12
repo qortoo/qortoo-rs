@@ -11,15 +11,19 @@ use crossbeam_channel::Sender;
 use parking_lot::RwLock;
 
 use crate::{
-    ClientError, CollectionInfo, DatatypeState, SnapshotWriteOptions,
+    ClientError, CollectionInfo, DataType, DatatypeState, SnapshotWriteOptions,
     connectivity::{
         Connectivity,
         local_collection_config::{LocalCollectionConfig, LocalCollectionOptions},
-        local_datatype_server::LocalDatatypeServer,
+        local_datatype_server::{ClientRegistration, LocalDatatypeServer},
     },
-    datatypes::{event_loop::Event, wired::WiredDatatype},
+    datatypes::{common::Attribute, event_loop::Event, wired::WiredDatatype},
     errors::{connectivity::ConnectivityError, messages::sync as msg, push_pull::PushPullError},
-    types::{common::ResourceID, push_pull_pack::PushPullPack, uid::Cuid},
+    types::{
+        common::ResourceID,
+        push_pull_pack::PushPullPack,
+        uid::{Cuid, Duid},
+    },
     utils::name_validator::is_valid_collection_name,
 };
 
@@ -41,6 +45,125 @@ impl LocalCollection {
 struct LocalDatatypeServers {
     active: HashMap<ResourceID, Arc<RwLock<LocalDatatypeServer>>>,
     retired_sub_gens: HashMap<ResourceID, HashMap<Cuid, u64>>,
+    // A registration retired by deletion can carry a provisional DUID. Only the
+    // actual deleted resource has a receipt that can acknowledge a retry.
+    deleted: HashMap<ResourceID, HashMap<Duid, Option<DeletionReceipt>>>,
+}
+
+struct DeletionReceipt {
+    r#type: DataType,
+    cuid: Cuid,
+    sub_gen: u64,
+}
+
+impl LocalDatatypeServers {
+    fn check_deleted_duid(&self, resource_id: &str, duid: &Duid) -> Result<(), ConnectivityError> {
+        if self
+            .deleted
+            .get(resource_id)
+            .is_some_and(|deleted| deleted.contains_key(duid))
+        {
+            return Err(ConnectivityError::ResourceDeleted);
+        }
+        Ok(())
+    }
+
+    fn get_or_create_server(
+        &mut self,
+        resource_id: ResourceID,
+        attr: &Attribute,
+        config: Arc<LocalCollectionConfig>,
+    ) -> &RwLock<LocalDatatypeServer> {
+        self.active.entry(resource_id.clone()).or_insert_with(|| {
+            let max_sub_gens = self
+                .retired_sub_gens
+                .remove(&resource_id)
+                .unwrap_or_default();
+            Arc::new(RwLock::new(LocalDatatypeServer::new(
+                attr,
+                max_sub_gens,
+                config,
+            )))
+        })
+    }
+
+    fn response_if_duid_deleted(
+        &self,
+        resource_id: &str,
+        pushed: &PushPullPack,
+    ) -> Option<PushPullPack> {
+        let receipt = self.deleted.get(resource_id)?.get(&pushed.duid)?;
+        let mut pulled = pushed.get_pulled_stub();
+        pulled.state = DatatypeState::Disabled;
+        let is_retry = pushed.state == DatatypeState::Deleting
+            && !pushed.is_readonly
+            && pushed.error.is_none()
+            && !pushed.has_sync_data()
+            && receipt.as_ref().is_some_and(|receipt| {
+                receipt.r#type == pushed.r#type
+                    && receipt.cuid == pushed.cuid
+                    && receipt.sub_gen == pushed.sub_gen
+            });
+        if !is_retry {
+            pulled.error = Some(PushPullError::ResourceDeleted);
+        }
+        Some(pulled)
+    }
+
+    fn response_for_missing_server(
+        &self,
+        resource_id: &str,
+        pushed: &PushPullPack,
+    ) -> PushPullPack {
+        let retired = self
+            .retired_sub_gens
+            .get(resource_id)
+            .and_then(|generations| generations.get(&pushed.cuid))
+            .is_some_and(|generation| pushed.sub_gen <= *generation);
+
+        let mut pulled = pushed.get_pulled_stub();
+        pulled.error = match (retired, pushed.state) {
+            (true, DatatypeState::Unsubscribing) => None,
+            (true, _) => Some(PushPullError::MissingSubscription(
+                msg::RETIRED_SUBSCRIPTION.into(),
+            )),
+            (false, _) => Some(PushPullError::ResourceNotFound(resource_id.to_owned())),
+        };
+        pulled.state = DatatypeState::Disabled;
+        pulled
+    }
+
+    fn remove_empty_server(
+        &mut self,
+        resource_id: &str,
+        expected_server: &Arc<RwLock<LocalDatatypeServer>>,
+    ) {
+        // The registry may have changed while switching from its read lock to its write lock.
+        if !self
+            .active
+            .get(resource_id)
+            .is_some_and(|server| Arc::ptr_eq(server, expected_server))
+        {
+            return;
+        }
+
+        let mut server = expected_server.write();
+        if server.is_empty() {
+            drop(self.retire_server(resource_id, &mut server));
+        }
+    }
+
+    // The caller holds the write lock on the active server for this resource.
+    fn retire_server(
+        &mut self,
+        resource_id: &str,
+        server: &mut LocalDatatypeServer,
+    ) -> Option<Arc<RwLock<LocalDatatypeServer>>> {
+        let max_sub_gens = std::mem::take(&mut server.max_sub_gens);
+        self.retired_sub_gens
+            .insert(resource_id.to_owned(), max_sub_gens);
+        self.active.remove(resource_id)
+    }
 }
 
 /// An in-memory connectivity backend for local testing and development.
@@ -183,6 +306,50 @@ impl LocalConnectivity {
         }
     }
 
+    fn delete_datatype(
+        &self,
+        resource_id: &str,
+        pushed: &PushPullPack,
+    ) -> Result<PushPullPack, ConnectivityError> {
+        let (pulled, retired, removed) = {
+            // All requests and registrations hold the registry lock while reaching their server.
+            let mut datatypes = self.datatype_servers.write();
+            if let Some(pulled) = datatypes.response_if_duid_deleted(resource_id, pushed) {
+                return Ok(pulled);
+            }
+            let Some(server) = datatypes.active.get(resource_id).cloned() else {
+                return Ok(pushed
+                    .get_pulled_stub()
+                    .with_error(PushPullError::ResourceNotFound(resource_id.to_owned())));
+            };
+            let mut server = server.write();
+            let pulled = server.process(pushed, self.is_realtime())?;
+            if pulled.error.is_some() {
+                return Ok(pulled);
+            }
+
+            let retired = server.retire_registrations();
+            let deleted = datatypes.deleted.entry(resource_id.to_owned()).or_default();
+            for duid in retired.duids() {
+                deleted.entry(duid.clone()).or_insert(None);
+            }
+            deleted.insert(
+                pushed.duid.clone(),
+                Some(DeletionReceipt {
+                    r#type: pushed.r#type,
+                    cuid: pushed.cuid.clone(),
+                    sub_gen: pushed.sub_gen,
+                }),
+            );
+            let removed = datatypes.retire_server(resource_id, &mut server);
+
+            (pulled, retired, removed)
+        };
+        drop(removed);
+        retired.notify_deleted_except(&pushed.cuid);
+        Ok(pulled)
+    }
+
     /// Returns the local datatype server for a given resource ID, if it exists.
     pub(crate) fn get_local_datatype_server(
         &self,
@@ -266,31 +433,30 @@ impl Connectivity for LocalConnectivity {
         Ok(collection.config.info.clone())
     }
 
-    fn register(&self, wired: Arc<WiredDatatype>, sender: Sender<Event>) {
-        let attr = wired.core.attr.clone();
+    fn register(
+        &self,
+        wired: Arc<WiredDatatype>,
+        sender: Sender<Event>,
+    ) -> Result<(), ConnectivityError> {
+        let attr = &wired.core.attr;
         let resource_id = attr.resource_id();
+        let cuid = wired.cuid();
         let config = self
             .collections
             .read()
             .get(attr.client_common.collection.as_ref())
-            .expect("client must open its collection before registering a datatype")
+            .filter(|collection| collection.clients.contains(&cuid))
+            .ok_or(ConnectivityError::ClientNotOpen)?
             .config
             .clone();
 
+        let registration = ClientRegistration::new(&wired, sender);
         let mut datatypes = self.datatype_servers.write();
-        let LocalDatatypeServers {
-            active,
-            retired_sub_gens,
-        } = &mut *datatypes;
-        let server = active.entry(resource_id.clone()).or_insert_with(|| {
-            let max_sub_gens = retired_sub_gens.remove(&resource_id).unwrap_or_default();
-            Arc::new(RwLock::new(LocalDatatypeServer::new(
-                &attr,
-                max_sub_gens,
-                config,
-            )))
-        });
-        server.write().insert_client_item(wired, sender);
+        datatypes.check_deleted_duid(&resource_id, &registration.duid)?;
+
+        let server = datatypes.get_or_create_server(resource_id, attr, config);
+        server.write().register_client(cuid, registration);
+        Ok(())
     }
 
     #[tracing::instrument(name = "LocalConnectivity::push_pull", skip_all, fields(
@@ -302,27 +468,28 @@ impl Connectivity for LocalConnectivity {
     fn push_pull(&self, pushed: &PushPullPack) -> Result<PushPullPack, ConnectivityError> {
         let resource_id = pushed.resource_id();
 
+        if pushed.state == DatatypeState::Deleting {
+            return self.delete_datatype(&resource_id, pushed);
+        }
+
         // Keep registration and removal from replacing the resource during processing.
         let datatypes = self.datatype_servers.read();
-        let Some(server_with_lock) = datatypes.active.get(&resource_id).cloned() else {
-            let mut pulled = pushed.get_pulled_stub();
-            let retired = datatypes
-                .retired_sub_gens
-                .get(&resource_id)
-                .and_then(|generations| generations.get(&pushed.cuid))
-                .is_some_and(|generation| pushed.sub_gen <= *generation);
-            pulled.error = match (retired, pushed.state) {
-                (true, DatatypeState::Unsubscribing) => None,
-                (true, _) => Some(PushPullError::MissingSubscription(
-                    msg::RETIRED_SUBSCRIPTION.into(),
-                )),
-                (false, _) => Some(PushPullError::ResourceNotFound(resource_id.clone())),
-            };
-            pulled.state = DatatypeState::Disabled;
+        if let Some(pulled) = datatypes.response_if_duid_deleted(&resource_id, pushed) {
             return Ok(pulled);
+        }
+        let Some(active_server) = datatypes.active.get(&resource_id).cloned() else {
+            return Ok(datatypes.response_for_missing_server(&resource_id, pushed));
         };
+
         let (pulled, should_remove_server) = {
-            let mut server = server_with_lock.write();
+            let mut server = active_server.write();
+            if datatypes.deleted.contains_key(&resource_id)
+                && server.is_unregistered_creation(pushed)
+            {
+                return Ok(pushed
+                    .get_pulled_stub()
+                    .with_error(PushPullError::ResourceDeleted));
+            }
             let pulled = server.process(pushed, self.is_realtime())?;
             (
                 pulled,
@@ -332,21 +499,9 @@ impl Connectivity for LocalConnectivity {
 
         drop(datatypes);
         if should_remove_server {
-            let mut datatypes = self.datatype_servers.write();
-            if datatypes
-                .active
-                .get(&resource_id)
-                .is_some_and(|server| Arc::ptr_eq(server, &server_with_lock))
-            {
-                let mut server = server_with_lock.write();
-                if server.is_empty() {
-                    let max_sub_gens = std::mem::take(&mut server.max_sub_gens);
-                    datatypes
-                        .retired_sub_gens
-                        .insert(resource_id.clone(), max_sub_gens);
-                    datatypes.active.remove(&resource_id);
-                }
-            }
+            self.datatype_servers
+                .write()
+                .remove_empty_server(&resource_id, &active_server);
         }
 
         Ok(pulled)

@@ -125,6 +125,14 @@ pub trait Datatype {
     /// [`Subscribed`](DatatypeState::Subscribed) state.
     fn unsubscribe(&self) -> Result<(), DatatypeError>;
 
+    /// Schedules deletion of the entire subscribed datatype.
+    ///
+    /// This requires a writable subscription. The deletion request carries no
+    /// pending edits, and confirmation discards them from the send buffer.
+    /// In manual mode, call [`Self::sync`] to confirm deletion. If synchronization
+    /// fails transiently, retry on this handle while it remains `Deleting`.
+    fn delete(&self) -> Result<(), DatatypeError>;
+
     /// Registers a handler at priority `id`, replacing any handler at that priority.
     ///
     /// Handlers run in ascending priority order.
@@ -185,6 +193,10 @@ where
         self.get_core().unsubscribe()
     }
 
+    fn delete(&self) -> Result<(), DatatypeError> {
+        self.get_core().delete()
+    }
+
     fn set_handler(&self, id: usize, handler: DatatypeHandler) {
         self.get_core().set_handler(id, handler)
     }
@@ -224,7 +236,8 @@ mod tests_datatype_trait {
             attr.clone(),
             DatatypeState::Creating,
             Default::default(),
-        );
+        )
+        .unwrap();
         assert_eq!(data.get_key(), key);
         assert_eq!(data.get_type(), DataType::Counter);
         assert_eq!(data.get_state(), DatatypeState::Creating);

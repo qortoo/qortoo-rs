@@ -7,7 +7,7 @@ pub(super) use std::{
 pub(super) use rstest::rstest;
 pub(super) use tracing::instrument;
 
-pub(super) use super::LocalDatatypeServer;
+pub(super) use super::{ClientRegistration, LocalDatatypeServer};
 pub(super) use crate::{
     Client, Counter, DataType, Datatype, DatatypeError, DatatypeState,
     connectivity::local_connectivity::LocalConnectivity,
@@ -123,3 +123,5 @@ mod protocol;
 mod snapshots;
 
 mod gc;
+
+mod deleting;

@@ -6,7 +6,7 @@ fn push_no_change(_push: &mut PushPullPack) {}
 #[rstest]
 #[case::uncreated(false)]
 #[case::created(true)]
-fn can_reject_unsupported_deletion_without_changing_backend_state(#[case] created: bool) {
+fn can_reject_deletion_with_transactions_without_changing_backend_state(#[case] created: bool) {
     use crate::datatypes::{wired::WiredDatatype, wired_interceptor::WiredInterceptor};
 
     let attr = new_attribute!(DataType::Counter);
@@ -17,8 +17,14 @@ fn can_reject_unsupported_deletion_without_changing_backend_state(#[case] create
     );
     let mut server = test_server(&attr);
     let (sender, receiver) = crossbeam_channel::unbounded();
-    server.insert_client_item(wired.clone(), sender);
-    let mut pushed = PushPullPack::new(&attr, DatatypeState::Creating);
+    server
+        .registrations
+        .insert(wired.cuid(), ClientRegistration::new(&wired, sender));
+    let mut pushed = PushPullPack::with_sub_gen(
+        &attr,
+        DatatypeState::Creating,
+        wired.subscription_identity().1,
+    );
     if created {
         pushed.transactions = vec![transaction(
             &pushed.cuid,
@@ -45,17 +51,29 @@ fn can_reject_unsupported_deletion_without_changing_backend_state(#[case] create
     let sseq_history_pruned = server.synced.sseq_history_pruned;
 
     pushed.state = DatatypeState::Deleting;
+    pushed.checkpoint = CheckPoint::default();
     pushed.transactions = vec![transaction(
         &pushed.cuid,
         if created { 2 } else { 1 },
         Operation::new_counter_increase(10),
     )];
-    let pulled = server.process(&pushed, true).unwrap();
-    let Some(PushPullError::ProtocolViolation(message)) = pulled.error else {
-        panic!("expected unsupported deletion protocol error");
-    };
-    assert_eq!(message, "datatype deletion is not supported");
-    assert_eq!(pulled.state, DatatypeState::Disabled);
+    let pulled = server.process(&pushed, false).unwrap();
+    if created {
+        let Some(PushPullError::ProtocolViolation(message)) = pulled.error else {
+            panic!("expected deletion payload rejection");
+        };
+        assert_eq!(
+            message,
+            "deletion must not include transactions, a snapshot, or more pages"
+        );
+        assert_eq!(pulled.state, DatatypeState::Subscribed);
+    } else {
+        assert!(matches!(
+            pulled.error,
+            Some(PushPullError::ResourceNotFound(_))
+        ));
+        assert_eq!(pulled.state, DatatypeState::Disabled);
+    }
     assert!(pulled.transactions.is_empty());
     assert!(pulled.snapshot_transaction.is_none());
     assert_eq!(server.synced.sseq_history_prunable(), sseq_history_prunable);
@@ -74,13 +92,11 @@ fn can_reject_unsupported_deletion_without_changing_backend_state(#[case] create
     assert_eq!(server.synced.history, history);
     assert_eq!(server.synced.sseq_history_pruned, sseq_history_pruned);
     assert_eq!(server.synced.checkpoints, checkpoints);
-    assert_eq!(server.wired_map.len(), 1);
+    assert_eq!(server.registrations.len(), 1);
     assert!(Arc::ptr_eq(
         &server.get_wired_datatype(&pushed.cuid).unwrap(),
         &wired
     ));
-    assert_eq!(server.sender_map.len(), 1);
-    assert!(server.sender_map.contains_key(&pushed.cuid));
     assert!(receiver.is_empty());
 }
 

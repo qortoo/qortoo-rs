@@ -45,7 +45,9 @@ through the backend. On success, the client stores the returned `CollectionInfo`
 `Client::is_open()` returns `true`.
 A failed call can be retried with the same CUID.
 `LocalConnectivity` retains one record per collection and CUID for its lifetime. A repeated
-backend request with the same identity returns the existing collection information. Registration and
+open request with the same identity returns the existing collection information. Datatype
+registration requires that the CUID has opened the collection and returns
+`ConnectivityError::ClientNotOpen` otherwise, before a Push/Pull exchange. Registration and
 subscription progress remain per datatype.
 
 **An exchange carries one datatype's work.** A package names its resource, the sending
@@ -157,9 +159,9 @@ if so, asking its own event loop to check again — and that second, client-loca
 allowed to be dropped if one is already pending. See
 [`docs/event-loop.md`](event-loop.md) for exactly which channel that is and why.
 
-**Errors come back inside the package.** A backend that refuses reports the reason in the
-package rather than by failing the call, so the client can tell a refusal apart from an
-unreachable backend. Both become typed errors with recovery actions; see
+**Push/Pull refusals come back inside the package.** A backend that refuses a Push/Pull
+request reports the reason in the response package, so the client can distinguish the refusal
+from an unreachable backend. Both become typed errors with recovery actions; see
 [`docs/error-handling.md`](error-handling.md).
 
 **Limits on the guarantees.** The default backend is not a network: it answers the calling
@@ -230,11 +232,6 @@ These records retain one generation upper bound per resource/CUID and accumulate
 without expiry for the backend's lifetime. A new backend clears them:
 there is no durable restart fence. Generation comparison is not authentication or transport
 security.
-
-Datatype deletion is unsupported. A direct `Deleting` request to the local backend returns
-`ProtocolViolation("datatype deletion is not supported")` with response state `Disabled`.
-It does not execute attached transactions or change resource state, subscriptions, or
-registrations. This rejection does not implement a delete lifecycle.
 
 New transactions are executed in server order under the resource write lock. The backend
 records how to undo each change and applies those records in reverse order if any transaction
@@ -353,6 +350,31 @@ Explicitly removing all subscriptions and registrations discards the resource. S
 
 A test-only interceptor can wrap a single datatype's exchanges, inspecting or altering what goes
 out and injecting an error on what comes back. It is reachable only from test builds.
+
+### Datatype deletion
+
+LocalConnectivity accepts a deletion from an active read-write subscription. The request
+carries the target DUID and subscription generation. It leaves transactions, snapshots,
+pagination, checkpoints, and GC progress at their default values.
+The backend removes the resource from the active registry and records completion under the
+same registry lock. Earlier writes may be accepted into the deleted resource. Later requests
+for its DUID receive `ResourceDeleted`, which ends the old subscription without snapshot
+recovery. The deletion exchange sends connected peers an `Event::Notify` carrying a deletion
+notification tied to their subscription generation. Registration for a retired DUID returns
+`ResourceDeleted`.
+During automatic recovery, this error ends the old subscription before another Push/Pull.
+A later Push/Pull from an old handle also reports `ResourceDeleted`.
+
+The backend retains one receipt per deleted DUID for its in-memory lifetime. A retry by
+the original requester and generation receives the same success even if another resource
+now uses the key. Deletion also retires registered provisional DUIDs, so a delayed first
+request cannot revive a handle registered before deletion. A new creation on that key
+requires a fresh matching registration and a new DUID. Snapshot bootstrap gives a new
+subscriber the replacement DUID and its state.
+
+The default backend, NullConnectivity, always acknowledges a `Deleting` request with
+`Disabled`. The client detaches its own handle.
+
 
 ## Behavior
 

@@ -22,9 +22,8 @@ pub enum ClientError {
 
     /// Subscribe or Create Datatype failed.
     ///
-    /// Returned when a request to subscribe or create a datatype is
-    /// incompatible with an existing instance for the same key (for
-    /// example, mismatched type or datatype state).
+    /// Returned when the same key is already managed locally or the backend
+    /// rejects registration.
     #[error("[E{code}] {prefix}{0}", code = self.code(), prefix = msg::SUBSCRIBE_OR_CREATE_FAILED_PREFIX)]
     FailedToSubscribeOrCreateDatatype(String) = 101,
 

@@ -169,12 +169,13 @@ server rejection reasons where a counterpart exists.
 | `ServerInternalError` | 306 | `SyncFailed`, treated as transient |
 | `SnapshotUnavailable` | 307 | `ServerRejected(SnapshotUnavailable)`, treated as permanent |
 | `CollectionPolicyViolation` | 308 | `CollectionPolicyViolation`, retaining pending writes and sync progress for retry |
+| `ResourceDeleted` | 309 | `ServerRejected(ResourceDeleted)`, ending the old subscription and discarding unconfirmed edits |
 
 ### Recovery actions
 
 | Action | Lifecycle effect | Scheduling effect | Produced by |
 |--------|------------------|-------------------|-------------|
-| `NotifyOnly` | none; the handler is told and nothing changes | normal | *reserved* |
+| `NotifyOnly` | no recovery transition | normal | deletion rejection that restores the active subscription |
 | `RetryWithBackOff` | none | exponential backoff | `SyncFailed`, server `CollectionPolicyViolation` |
 | `RollbackTransaction` | undo the pending transaction | never reaches the event loop | `PushBufferExceededMaxMemSize`, non-sequential sequence, local commit `CollectionPolicyViolation` |
 | `Resubscribe` | discard pending transactions, reset checkpoint, request a snapshot | one immediate attempt, including manual mode | `ServerRejected(MissingSubscription)` |

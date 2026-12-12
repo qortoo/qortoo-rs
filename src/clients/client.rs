@@ -222,6 +222,18 @@ impl Client {
         Ok(datatype)
     }
 
+    /// Schedules deletion of this client's subscribed datatype identified by `key`.
+    ///
+    /// Returns the existing handle. See [`Datatype::delete`](crate::Datatype::delete)
+    /// for edit acknowledgement and retry behavior.
+    pub fn delete_datatype(&self, key: &str) -> Result<DatatypeSet, DatatypeError> {
+        let datatype = self
+            .get_datatype(key)
+            .ok_or_else(|| DatatypeError::Disallowed(msg::datatype_not_managed(key)))?;
+        datatype.delete()?;
+        Ok(datatype)
+    }
+
     /// Returns the collection name this client is associated with.
     pub fn get_collection(&self) -> &str {
         &self.common.collection
@@ -303,6 +315,50 @@ mod tests_client {
     }
 
     #[test]
+    fn can_return_datatype_registration_failure_without_publishing_a_handle() {
+        #[derive(Debug)]
+        struct RejectingRegistration;
+
+        impl Connectivity for RejectingRegistration {
+            fn open_client(
+                &self,
+                _: &str,
+                _: &Cuid,
+            ) -> Result<Arc<CollectionInfo>, ConnectivityError> {
+                Ok(Arc::new(CollectionInfo::default()))
+            }
+
+            fn register(
+                &self,
+                _: Arc<WiredDatatype>,
+                _: Sender<Event>,
+            ) -> Result<(), ConnectivityError> {
+                Err(ConnectivityError::ResourceDeleted)
+            }
+
+            fn push_pull(&self, _: &PushPullPack) -> Result<PushPullPack, ConnectivityError> {
+                unreachable!()
+            }
+
+            fn is_realtime(&self) -> bool {
+                false
+            }
+        }
+
+        let client = Client::builder("collection", "client")
+            .with_connectivity(Arc::new(RejectingRegistration))
+            .build_and_open()
+            .unwrap();
+        let failed = client.create_datatype("counter").build_counter();
+        assert!(matches!(
+            failed,
+            Err(ClientError::FailedToSubscribeOrCreateDatatype(message))
+                if message == ConnectivityError::ResourceDeleted.to_string()
+        ));
+        assert!(client.get_datatype("counter").is_none());
+    }
+
+    #[test]
     fn can_retry_open_with_the_same_identity_and_publish_collection_info_once() {
         #[derive(Debug, Default)]
         struct OpenBackend {
@@ -324,7 +380,11 @@ mod tests_client {
                 Ok(Arc::new(CollectionInfo::default()))
             }
 
-            fn register(&self, _: Arc<WiredDatatype>, _: Sender<Event>) {
+            fn register(
+                &self,
+                _: Arc<WiredDatatype>,
+                _: Sender<Event>,
+            ) -> Result<(), ConnectivityError> {
                 unreachable!()
             }
 

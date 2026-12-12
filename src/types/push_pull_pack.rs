@@ -66,6 +66,26 @@ impl PushPullPack {
         self.snapshot_transaction.is_some()
     }
 
+    pub(crate) fn has_sync_data(&self) -> bool {
+        !self.transactions.is_empty()
+            || self.has_snapshot()
+            || self.has_more
+            || self.checkpoint != CheckPoint::default()
+            || self.sseq_gc_safe != 0
+    }
+
+    pub(crate) fn matches_identity(&self, attr: &Attribute, bootstrap: bool) -> bool {
+        self.collection == attr.client_common.collection
+            && self.cuid == attr.client_common.cuid
+            && self.key == attr.key
+            && self.r#type == attr.r#type
+            && if bootstrap {
+                !self.duid.is_nil()
+            } else {
+                self.duid == attr.get_duid()
+            }
+    }
+
     /// Validates a successful Pull against client progress and returns the number of transactions to skip.
     pub(crate) fn validate_pull_response(
         &self,
@@ -80,13 +100,7 @@ impl PushPullPack {
                 client_state,
                 DatatypeState::Subscribing | DatatypeState::SubscribingOrCreating
             );
-        if self.collection != attr.client_common.collection
-            || self.cuid != attr.client_common.cuid
-            || self.key != attr.key
-            || self.r#type != attr.r#type
-            || (bootstrap && self.duid.is_nil())
-            || (!bootstrap && self.duid != attr.get_duid())
-        {
+        if !self.matches_identity(attr, bootstrap) {
             return Err(PushPullError::ProtocolViolation(
                 msg::RESPONSE_IDENTITY_MISMATCH.into(),
             ));

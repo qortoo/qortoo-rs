@@ -69,9 +69,9 @@ impl ClientCommon {
         *self.datatype_manager.write() = manager;
     }
 
-    pub(crate) fn detach_datatype_if_same_instance(&self, key: &str, core_id: usize) {
+    pub(crate) fn detach_datatype_if_same_instance(&self, key: &str, instance_addr: usize) {
         if let Some(manager) = self.datatype_manager.read().upgrade() {
-            manager.write().remove_if_same_instance(key, core_id);
+            manager.write().remove_if_same_instance(key, instance_addr);
         }
     }
 

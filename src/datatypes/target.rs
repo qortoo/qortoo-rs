@@ -16,11 +16,11 @@ impl DatatypeTarget {
         self.transactional.upgrade().map(DatatypeSet::from_core)
     }
 
-    pub(crate) fn detach(&self) {
-        if let Some(transactional) = self.transactional.upgrade() {
-            let attr = &transactional.core.attr;
-            attr.client_common
-                .detach_datatype_if_same_instance(&attr.key, Arc::as_ptr(&transactional) as usize);
-        }
+    pub(crate) fn detach(&self) -> Option<Arc<TransactionalDatatype>> {
+        let transactional = self.transactional.upgrade()?;
+        let attr = &transactional.core.attr;
+        attr.client_common
+            .detach_datatype_if_same_instance(&attr.key, Arc::as_ptr(&transactional) as usize);
+        Some(transactional)
     }
 }

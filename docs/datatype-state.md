@@ -46,7 +46,7 @@ the last value it held.
 
 **Only the settled state and unresolved intents are pushed.** A datatype offers itself for
 synchronization while it has an unresolved intent — creating, subscribing, subscribing-or-
-creating, or unsubscribing — or while it holds transactions the backend has not acknowledged.
+creating, unsubscribing, or deleting — or while it holds transactions the backend has not acknowledged.
 A datatype that is settled with nothing outstanding is not pushed.
 
 **Disabling detaches.** A datatype that reaches `Disabled` removes itself from its client's
@@ -60,12 +60,20 @@ datatype in the client's table. It becomes disabled, and detaches, only once the
 acknowledges. With a realtime backend the event loop drives this; with a manual one the caller
 has to synchronize.
 
-**`Deleting` is reserved.** No public datatype API produces it. The local backend rejects a
-direct `Deleting` request with `ProtocolViolation` and a `Disabled` response, leaving backend
-state and registrations unchanged. The delete lifecycle remains unimplemented: the
-`NullConnectivity` request path and the client's state-specific handling of a successful
-delete response still contain `todo!()` and would panic if reached. The local backend's error
-response is handled before that client state-specific branch.
+Call `Datatype::delete()` or `Client::delete_datatype(key)` to delete an entire
+subscribed datatype from a writable handle. The request sets the handle to `Deleting`,
+which blocks writes. Realtime mode sends the request automatically. In manual mode,
+call `sync()` to send it. The deletion request carries no pending edits.
+
+A `Disabled` confirmation detaches the handle and discards its unconfirmed edits from
+the send buffer. After a timeout, the handle remains `Deleting` with its buffer intact
+and can retry the same request. A rejection that leaves the subscription active restores
+`Subscribed` and keeps those edits available for a normal sync.
+Other handles for the deleted datatype become `Disabled` when notified or when they
+next sync. They discard unconfirmed edits from the send buffer and report that the
+datatype was deleted. An old handle still serves its last local value. A fresh build
+creates a new handle. See [Connectivity](connectivity.md#datatype-deletion)
+for the server contract.
 
 **Limits on the guarantees.** A state describes intent, not confirmation: a writable
 pre-subscription state permits writes that the backend may still reject, in which case the
@@ -81,7 +89,7 @@ buffered. See [`docs/error-handling.md`](error-handling.md).
 | `SubscribingOrCreating` | Accepting either outcome | Permitted | Always |
 | `Subscribed` | Attached and exchanging | Permitted | When it holds unacknowledged work |
 | `Unsubscribing` | Asking to detach, waiting for acknowledgement | Refused | Always |
-| `Deleting` | Reserved; not produced by the API; local backend rejects direct requests | Refused | — |
+| `Deleting` | Asking to remove the entire datatype, waiting for confirmation | Refused | Always |
 | `Disabled` | Detached; terminal | Refused | Never |
 
 ## Behavior
@@ -89,7 +97,7 @@ buffered. See [`docs/error-handling.md`](error-handling.md).
 **A normal life.** A datatype is built with one of the three starting intents, is offered for
 synchronization immediately, and moves to `Subscribed` when the backend acknowledges. It stays
 there, being offered whenever it holds work the backend has not acknowledged, until the
-application unsubscribes or an error disables it.
+application unsubscribes, requests deletion, or encounters a terminal error.
 
 ```mermaid
 stateDiagram-v2
@@ -103,6 +111,10 @@ stateDiagram-v2
 
     Subscribed --> Unsubscribing: unsubscribe requested
     Unsubscribing --> Disabled: acknowledged
+    Subscribed --> Deleting: delete requested
+    Deleting --> Subscribed: rejected with subscription active
+    Deleting --> Disabled: deletion confirmed
+    Subscribed --> Disabled: datatype deleted
 
     Creating --> Disabled: rejected
     Subscribing --> Disabled: rejected

@@ -13,6 +13,43 @@ use crate::{
     },
 };
 
+#[rstest::rstest]
+#[case(false)]
+#[case(true)]
+fn can_reject_registration_until_the_client_opens(#[case] collection_exists: bool) {
+    use crate::{
+        DataType,
+        datatypes::{
+            common::new_attribute, wired::WiredDatatype, wired_interceptor::WiredInterceptor,
+        },
+        errors::connectivity::ConnectivityError,
+        types::uid::Cuid,
+    };
+
+    let backend = local_connectivity();
+    let attr = new_attribute!(DataType::Counter);
+    let collection = &attr.client_common.collection;
+    let resource_id = attr.resource_id();
+    let wired = WiredDatatype::new_arc_for_test(
+        attr.clone(),
+        DatatypeState::Creating,
+        WiredInterceptor::new_arc(),
+    );
+    let (sender, _receiver) = crossbeam_channel::unbounded();
+    if collection_exists {
+        backend.open_client(collection, &Cuid::new()).unwrap();
+    }
+
+    let error = backend.register(wired.clone(), sender.clone()).unwrap_err();
+    assert_eq!(error, ConnectivityError::ClientNotOpen);
+    assert_eq!(error.to_string(), "client is not open");
+    assert!(backend.get_local_datatype_server(&resource_id).is_none());
+
+    backend.open_client(collection, &wired.cuid()).unwrap();
+    backend.register(wired, sender).unwrap();
+    assert!(backend.get_local_datatype_server(&resource_id).is_some());
+}
+
 #[test]
 fn can_open_clients_in_multiple_collections_on_one_backend() {
     let backend = local_connectivity();
@@ -597,7 +634,9 @@ fn can_preserve_client_generation_bounds_across_resource_recreation() {
         WiredInterceptor::new_arc(),
     );
     let (sender, _receiver) = crossbeam_channel::unbounded();
-    connectivity.register(wired.clone(), sender.clone());
+    connectivity
+        .register(wired.clone(), sender.clone())
+        .unwrap();
     let mut old = PushPullPack::new(&attr, DatatypeState::Creating);
     let first_generation = old.sub_gen;
     assert!(connectivity.push_pull(&old).unwrap().error.is_none());
@@ -634,7 +673,9 @@ fn can_preserve_client_generation_bounds_across_resource_recreation() {
     old.state = DatatypeState::Unsubscribing;
 
     for _ in 0..2 {
-        connectivity.register(wired.clone(), sender.clone());
+        connectivity
+            .register(wired.clone(), sender.clone())
+            .unwrap();
         peer.state = DatatypeState::Subscribing;
         assert!(matches!(
             connectivity.push_pull(&peer).unwrap().error,
@@ -683,7 +724,7 @@ fn can_preserve_client_generation_bounds_across_resource_recreation() {
         DatatypeState::Creating,
         WiredInterceptor::new_arc(),
     );
-    connectivity.register(other, sender);
+    connectivity.register(other, sender).unwrap();
     assert!(connectivity.push_pull(&old).unwrap().error.is_none());
     assert_eq!(
         connectivity
