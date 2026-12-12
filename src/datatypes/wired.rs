@@ -84,6 +84,22 @@ impl WiredDatatype {
         });
     }
 
+    pub(super) fn try_apply_subscription_recovery(
+        &self,
+        err: &DatatypeError,
+        recovery: RecoveryAction,
+    ) -> bool {
+        self.with_transaction_gate(|mutable| {
+            // A deletion can be queued after the earlier response was classified.
+            if mutable.get_state() == DatatypeState::Deleting {
+                return false;
+            }
+            mutable.apply_action(recovery);
+            mutable.reserve_error_notification(err.clone());
+            true
+        })
+    }
+
     /// Runs a state operation under the transaction gate, then the mutable write lock.
     /// Effects execute after releasing mutable state, while the effects gate preserves order.
     fn with_transaction_gate<R>(&self, action: impl FnOnce(&mut MutableDatatype) -> R) -> R {
@@ -142,6 +158,8 @@ impl WiredDatatype {
         let start = std::time::Instant::now();
         let result = self.do_push_pull();
         metrics::emit_sync(&self.core.attr, result.is_ok(), start.elapsed());
+        #[cfg(test)]
+        self.interceptor.after_push_pull();
         result
     }
 

@@ -18,7 +18,7 @@ use crate::{
     defaults::DEFAULT_EVENT_LOOP_TIMEOUT_MS,
     errors::{
         connectivity::ConnectivityError,
-        datatypes::{InternalReason, RecoveryAction},
+        datatypes::{DatatypeErrorWithAction, InternalReason, RecoveryAction},
         messages::sync as msg,
         with_err_out,
     },
@@ -250,11 +250,11 @@ impl EventLoopRunner<'_> {
                 return ControlFlow::Break(());
             }
             Event::PushTransaction { resp_tx, caller } => {
-                let error = caller.in_scope(|| self.sync_until_complete());
+                let result = caller.in_scope(|| self.sync_until_complete());
                 if !matches!(self.loop_mode, LoopMode::BackOff) {
                     self.backoff = None;
                 }
-                Self::process_blocking_resp(resp_tx, error);
+                Self::process_blocking_resp(resp_tx, result.err());
             }
             Event::BackOff => {}
             Event::Notify(Notification::DatatypeDeleted { sub_gen }) => {
@@ -273,44 +273,69 @@ impl EventLoopRunner<'_> {
     }
 
     /// Run consecutive PushPull pages for one request, allowing one immediate resubscription.
-    fn sync_until_complete(&mut self) -> Option<DatatypeError> {
+    fn sync_until_complete(&mut self) -> Result<(), DatatypeError> {
         if matches!(self.loop_mode, LoopMode::Stopped) {
-            return Some(InternalReason::EventLoop(msg::EVENT_LOOP_STOPPED.into()).into_error());
+            return Err(InternalReason::EventLoop(msg::EVENT_LOOP_STOPPED.into()).into_error());
         }
 
         let mut resubscribed = false;
         loop {
-            let mut failure = match self.wired.push_pull() {
-                Ok(NextSyncAction::Continue) => continue,
+            match self.wired.push_pull() {
+                Ok(NextSyncAction::Continue) => {}
                 Ok(NextSyncAction::Finish) => {
                     self.loop_mode = LoopMode::Normal;
-                    return None;
+                    return Ok(());
                 }
-                Err(failure) => failure,
-            };
-
-            if failure.recovery == RecoveryAction::Resubscribe {
-                if !resubscribed {
-                    self.wired.handle_error(failure.error, failure.recovery);
-                    match self.wired.register(&self.unbounded.tx) {
-                        Ok(()) => {
-                            resubscribed = true;
-                            continue;
-                        }
-                        Err(error) => failure.error = error.to_datatype_error(),
-                    }
-                }
-                failure.recovery = RecoveryAction::Disable;
+                Err(failure) => self.recover_sync_failure(failure, &mut resubscribed)?,
             }
-
-            self.loop_mode = LoopMode::from(failure.recovery);
-            if matches!(self.loop_mode, LoopMode::BackOff) {
-                metrics::emit_backoff(&self.wired.core.attr);
-            }
-            self.wired
-                .handle_error(failure.error.clone(), failure.recovery);
-            return Some(failure.error);
         }
+    }
+
+    fn recover_sync_failure(
+        &mut self,
+        failure: DatatypeErrorWithAction,
+        resubscribed: &mut bool,
+    ) -> Result<(), DatatypeError> {
+        if failure.recovery != RecoveryAction::Resubscribe {
+            return Err(self.finish_sync_failure(failure));
+        }
+
+        let recovery = if *resubscribed {
+            RecoveryAction::Disable
+        } else {
+            RecoveryAction::Resubscribe
+        };
+        if !self
+            .wired
+            .try_apply_subscription_recovery(&failure.error, recovery)
+        {
+            return Ok(());
+        }
+        if *resubscribed {
+            self.loop_mode = LoopMode::Stopped;
+            return Err(failure.error);
+        }
+
+        match self.wired.register(&self.unbounded.tx) {
+            Ok(()) => {
+                *resubscribed = true;
+                Ok(())
+            }
+            Err(error) => Err(self.finish_sync_failure(DatatypeErrorWithAction::new(
+                error.to_datatype_error(),
+                RecoveryAction::Disable,
+            ))),
+        }
+    }
+
+    fn finish_sync_failure(&mut self, failure: DatatypeErrorWithAction) -> DatatypeError {
+        self.loop_mode = LoopMode::from(failure.recovery);
+        if matches!(self.loop_mode, LoopMode::BackOff) {
+            metrics::emit_backoff(&self.wired.core.attr);
+        }
+        self.wired
+            .handle_error(failure.error.clone(), failure.recovery);
+        failure.error
     }
 
     fn process_blocking_resp(

@@ -328,6 +328,46 @@ fn can_stop_snapshot_recovery_when_registration_finds_a_deleted_datatype() {
 }
 
 #[test]
+fn can_continue_deletion_when_an_earlier_sync_requires_resubscription() {
+    let f = TestFixture::new(get_test_ids!());
+    let owner = f.client("owner");
+    let counter = f.create_counter(&owner);
+    counter.sync().unwrap();
+
+    let client = f.client("subscriber");
+    let replica = f.subscribe_counter(&client);
+    replica.sync().unwrap();
+    let interceptor = f.interceptor(&client);
+    f.remove_client_subscription(&client);
+
+    let push_states = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let observed = push_states.clone();
+    interceptor.set_before_push(move |push| observed.lock().push(push.state));
+    let deleting = parking_lot::Mutex::new(Some(replica.clone()));
+    interceptor.set_after_push_pull(move || {
+        if let Some(replica) = deleting.lock().take() {
+            replica.delete().unwrap();
+            assert_eq!(replica.get_state(), DatatypeState::Deleting);
+        }
+    });
+
+    let result = replica.sync();
+    assert!(matches!(
+        result,
+        Err(DatatypeError::ServerRejected(
+            ServerRejectReason::MissingSubscription(_)
+        ))
+    ));
+    assert_eq!(
+        *push_states.lock(),
+        [DatatypeState::Subscribed, DatatypeState::Deleting]
+    );
+    assert_eq!(replica.get_state(), DatatypeState::Disabled);
+    assert!(client.get_datatype(&f.key).is_none());
+    counter.sync().unwrap();
+}
+
+#[test]
 fn can_confirm_deletion_requested_during_an_earlier_sync() {
     let f = TestFixture::new(get_test_ids!());
     let owner = f.client("owner");

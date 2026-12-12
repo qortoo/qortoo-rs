@@ -326,6 +326,9 @@ is in flight are also discarded. Recovery errors and lifecycle changes use the e
 A successful recovery completes the original `sync()` successfully. Recovery also clears
 the client GC acknowledgement before requesting the new snapshot. A repeated missing
 subscription during the immediate recovery attempt disables the datatype instead of looping.
+If deletion is scheduled before recovery from an earlier exchange takes effect, the loop
+sends the deletion request with its existing subscription generation. The response to that
+request determines the outcome.
 `ResubscribeWithBackOff` remains reserved. History-pruned protocol errors still use
 `Disable` and do not trigger snapshot recovery.
 
