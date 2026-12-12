@@ -219,8 +219,10 @@ fn can_reject_a_readonly_deletion_even_if_the_wire_flag_is_cleared() {
     assert_eq!(reader.get_value(), 2);
 }
 
-#[test]
-fn can_end_a_deleted_subscription_without_snapshot_recovery() {
+#[rstest]
+#[case::sync(false)]
+#[case::pending_unsubscribe(true)]
+fn can_end_a_deleted_subscription_without_snapshot_recovery(#[case] unsubscribe: bool) {
     let f = TestFixture::new(get_test_ids!());
     let owner = f.client("owner");
     let a = f.create_counter(&owner);
@@ -232,6 +234,9 @@ fn can_end_a_deleted_subscription_without_snapshot_recovery() {
     let peer = f.subscribe_counter(&peer_client);
     peer.sync().unwrap();
     peer.increase().unwrap();
+    if unsubscribe {
+        peer.unsubscribe().unwrap();
+    }
     let peer_wired = f
         .server()
         .read()
@@ -276,6 +281,111 @@ fn can_end_a_deleted_subscription_without_snapshot_recovery() {
     assert!(peer_wired.core.mutable.read().push_buffer.is_empty());
     assert!(peer_client.get_datatype(&f.key).is_none());
     assert_eq!(b.get_value(), 0);
+}
+
+#[rstest]
+#[case::wrong_duid(true)]
+#[case::wrong_type(false)]
+fn can_reject_deletion_of_a_different_resource_identity(#[case] wrong_duid: bool) {
+    let f = TestFixture::new(get_test_ids!());
+    let owner = f.client("owner");
+    let counter = f.create_counter(&owner);
+    counter.sync().unwrap();
+    let wired = f
+        .server()
+        .read()
+        .get_wired_datatype(&owner.get_cuid())
+        .unwrap();
+    let mut request = PushPullPack::with_sub_gen(
+        &wired.core.attr,
+        DatatypeState::Deleting,
+        wired.subscription_identity().1,
+    );
+    if wrong_duid {
+        request.duid = Duid::new();
+    } else {
+        request.r#type = DataType::Variable;
+    }
+
+    let response = f.connectivity.push_pull(&request).unwrap();
+    assert!(matches!(
+        response.error,
+        Some(PushPullError::ResourceNotFound(_))
+    ));
+    assert_eq!(response.state, DatatypeState::Disabled);
+    counter.sync().unwrap();
+    assert_eq!(counter.get_state(), DatatypeState::Subscribed);
+}
+
+#[test]
+fn can_ignore_a_deletion_notification_from_a_retired_subscription() {
+    let f = TestFixture::new(get_test_ids!());
+    let owner = f.client("owner");
+    let counter = f.create_counter(&owner);
+    counter.sync().unwrap();
+
+    let client = f.client("subscriber");
+    let replica = f.subscribe_counter(&client);
+    replica.sync().unwrap();
+    let (sender, old_sub_gen) = {
+        let server = f.server();
+        let server = server.read();
+        let registration = &server.registrations[&client.get_cuid()];
+        (registration.sender.clone(), registration.sub_gen)
+    };
+
+    f.remove_client_subscription(&client);
+    replica.sync().unwrap();
+    assert!(f.server().read().registrations[&client.get_cuid()].sub_gen > old_sub_gen);
+    sender
+        .send(Event::Notify(Notification::DatatypeDeleted {
+            sub_gen: old_sub_gen,
+        }))
+        .unwrap();
+
+    // The explicit sync is queued behind the notification on the same channel.
+    replica.sync().unwrap();
+    assert_eq!(replica.get_state(), DatatypeState::Subscribed);
+    assert!(client.get_datatype(&f.key).is_some());
+}
+
+#[test]
+fn can_release_a_deleted_server_while_a_readonly_subscription_response_is_in_flight() {
+    let f = TestFixture::new(get_test_ids!());
+    let owner = f.client("owner");
+    let counter = f.create_counter(&owner);
+    counter.increase_by(7).unwrap();
+    counter.sync().unwrap();
+    let server = Arc::downgrade(&f.server());
+
+    let client = f.client("reader");
+    let reader = f.subscribe_counter_readonly(&client);
+    let (arrived, in_flight) = mpsc::channel();
+    let (resume, pause) = mpsc::channel();
+    let pause = parking_lot::Mutex::new(pause);
+    f.interceptor(&client).set_after_pull(move |pull| {
+        let snapshot = pull.snapshot_transaction.as_ref().unwrap();
+        arrived.send(Arc::downgrade(snapshot)).unwrap();
+        pause.lock().recv_timeout(Duration::from_secs(5)).unwrap();
+        Ok(())
+    });
+
+    thread::scope(|scope| {
+        let subscribing = scope.spawn(|| reader.sync());
+        let snapshot = in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
+        counter.delete().unwrap();
+        counter.sync().unwrap();
+        assert!(server.upgrade().is_none());
+        assert!(snapshot.upgrade().is_some());
+
+        resume.send(()).unwrap();
+        subscribing.join().unwrap().unwrap();
+        assert!(snapshot.upgrade().is_none());
+    });
+    awaitility::at_most(Duration::from_secs(2)).until(|| {
+        reader.get_state() == DatatypeState::Disabled && client.get_datatype(&f.key).is_none()
+    });
+    assert_eq!(reader.get_value(), 7);
 }
 
 #[test]
@@ -434,6 +544,15 @@ fn can_complete_a_realtime_deletion_and_detach_the_handle() {
     let peer_addr = peer_client.get_datatype(&f.key).unwrap().instance_addr();
     drop(peer);
 
+    let (confirmed_tx, confirmed_rx) = mpsc::channel();
+    counter.set_handler(
+        0,
+        crate::DatatypeHandler::new().set_on_state_change(move |_, old, new| {
+            if new == DatatypeState::Disabled {
+                confirmed_tx.send(old).unwrap();
+            }
+        }),
+    );
     f.connectivity.set_realtime(true);
     counter.delete().unwrap();
     assert_eq!(
@@ -445,9 +564,11 @@ fn can_complete_a_realtime_deletion_and_detach_the_handle() {
         (addr, DatatypeError::ServerRejected(ServerRejectReason::ResourceDeleted)) if addr == peer_addr
     ));
     assert!(peer_client.get_datatype(&f.key).is_none());
-    awaitility::at_most(Duration::from_secs(2)).until(|| {
-        counter.get_state() == DatatypeState::Disabled && owner.get_datatype(&f.key).is_none()
-    });
+    assert_eq!(
+        confirmed_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        DatatypeState::Deleting
+    );
+    assert!(owner.get_datatype(&f.key).is_none());
     assert!(
         f.connectivity
             .get_local_datatype_server(&f.resource_id)
