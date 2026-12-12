@@ -142,15 +142,17 @@ impl MapCrdt {
         if let Some(entry) = current {
             entry.validate_local_timestamp(context.timestamp())?;
         }
-        let key: Arc<str> = key.into();
         let previous = match value {
-            Some(value) => self.put(key.clone(), value, context.timestamp()),
+            Some(value) => self.put(key.clone(), value.clone(), context.timestamp()),
             None => self.remove(key.clone(), context.timestamp(), None),
         }?;
         let previous_value = previous.as_ref().and_then(|entry| entry.v.clone());
         Ok(LocalOperationOutcome::new(
             ReturnType::Map(previous_value),
-            RollbackAction::Map(MapRollbackAction { key, previous }),
+            RollbackAction::Map(MapRollbackAction {
+                key: key.clone(),
+                previous,
+            }),
         ))
     }
 
@@ -160,17 +162,16 @@ impl MapCrdt {
     ) -> Result<Option<RollbackAction>, DatatypeError> {
         let (key, value) = context.map_input()?;
         if let Some(entry) = self.entries.get(key) {
-            if !context.should_apply_lww(&entry.ts, entry.v.as_deref(), value)? {
+            if !context.should_apply_lww(&entry.ts, entry.v.as_deref(), value.map(AsRef::as_ref))? {
                 return Ok(None);
             }
         }
-        let key: Arc<str> = key.into();
         let previous = match value {
-            Some(value) => self.put(key.clone(), value, context.timestamp()),
+            Some(value) => self.put(key.clone(), value.clone(), context.timestamp()),
             None => self.remove(key.clone(), context.timestamp(), context.sseq),
         }?;
         Ok(Some(RollbackAction::Map(MapRollbackAction {
-            key,
+            key: key.clone(),
             previous,
         })))
     }
@@ -183,14 +184,14 @@ impl MapCrdt {
     fn put(
         &mut self,
         key: Arc<str>,
-        value: &[u8],
+        value: Arc<[u8]>,
         timestamp: &Timestamp,
     ) -> Result<Option<TimedNode>, DatatypeError> {
         self.replace(
             key,
             Some(TimedNode {
                 ts: timestamp.clone(),
-                v: Some(Arc::from(value)),
+                v: Some(value),
                 tombstone_sseq: None,
             }),
         )
@@ -287,6 +288,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn can_share_map_operation_keys_and_values_with_new_entries() {
+        use crate::{operations::Operation, types::uid::Cuid};
+
+        let mut map = MapCrdt::default();
+        let cuid = Cuid::new();
+        let key: Arc<str> = "live".into();
+        let value: Arc<[u8]> = b"null".as_slice().into();
+        let mut put = Operation::new_map_put(key.clone(), value.clone());
+        put.set_lamport(1);
+        let cloned_put = put.clone();
+        let context = OperationContext::try_new(&cloned_put, &cuid, Some(1)).unwrap();
+        map.execute_remote_operation(&context).unwrap();
+
+        let (stored_key, entry) = map.entries.get_key_value("live").unwrap();
+        assert!(Arc::ptr_eq(&key, stored_key));
+        assert!(Arc::ptr_eq(&value, entry.v.as_ref().unwrap()));
+
+        let deleted_key: Arc<str> = "deleted".into();
+        let mut remove = Operation::new_map_remove(deleted_key.clone());
+        remove.set_lamport(2);
+        let cloned_remove = remove.clone();
+        let context = OperationContext::try_new(&cloned_remove, &cuid, Some(2)).unwrap();
+        map.execute_remote_operation(&context).unwrap();
+
+        let (stored_key, tombstone) = map.entries.get_key_value("deleted").unwrap();
+        assert!(Arc::ptr_eq(&deleted_key, stored_key));
+        assert!(tombstone.v.is_none());
+        assert_eq!(tombstone.tombstone_sseq, Some(2));
+    }
+
+    #[test]
     fn can_reject_state_size_overflow_without_changing_the_map() {
         let mut map = MapCrdt {
             logical_bytes: u64::MAX,
@@ -294,7 +326,11 @@ mod tests {
         };
         let before = map.clone();
         let error = map
-            .put("key".into(), b"null", &Timestamp::initial())
+            .put(
+                "key".into(),
+                b"null".as_slice().into(),
+                &Timestamp::initial(),
+            )
             .unwrap_err();
 
         assert_eq!(

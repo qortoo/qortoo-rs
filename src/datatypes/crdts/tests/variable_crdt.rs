@@ -30,7 +30,7 @@ fn apply_set(
 ) -> Result<VariableSetOutcome, DatatypeError> {
     let operation = variable_set_operation(value, timestamp.lamport());
     let context = OperationContext::try_new(&operation, timestamp.cuid(), None)?;
-    variable.apply_set(value, &context)
+    variable.apply_set(&context)
 }
 
 #[test]

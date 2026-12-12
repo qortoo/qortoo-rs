@@ -46,7 +46,7 @@ pub(super) fn build_batch(
         if seed.is_none() {
             value[1..129].fill(fill);
         }
-        value.into_boxed_slice()
+        value.into()
     };
     std::array::from_fn(|group| {
         let mut tx = Transaction::new(&writer, (batch_index * 3 + group + 1) as u64);
@@ -54,13 +54,12 @@ pub(super) fn build_batch(
         tx.sseq = head.sseq;
         for index in 0..OPERATIONS_PER_TRANSACTION {
             let mut op = match group {
-                0 => Operation::new_map_put(format!("live-{index:05}"), value()),
-                1 => Operation::new_map_remove(format!(
-                    "{remove_prefix}-{:05}",
-                    remove_start + index
-                )),
+                0 => Operation::new_map_put(format!("live-{index:05}").into(), value()),
+                1 => Operation::new_map_remove(
+                    format!("{remove_prefix}-{:05}", remove_start + index).into(),
+                ),
                 _ => Operation::new_map_put(
-                    format!("{insert_prefix}-{:05}", insert_start + index),
+                    format!("{insert_prefix}-{:05}", insert_start + index).into(),
                     value(),
                 ),
             };

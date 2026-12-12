@@ -176,14 +176,9 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
     let mut server = test_server(&attr);
     let operation = |value: i64| match data_type {
         DataType::Counter => Operation::new_counter_increase(value),
-        DataType::Variable => {
-            Operation::new_variable_set(value.to_string().into_bytes().into_boxed_slice())
-        }
+        DataType::Variable => Operation::new_variable_set(value.to_string().as_bytes().into()),
         DataType::Map if value == 10 => Operation::new_map_remove("key".into()),
-        DataType::Map => Operation::new_map_put(
-            "key".into(),
-            value.to_string().into_bytes().into_boxed_slice(),
-        ),
+        DataType::Map => Operation::new_map_put("key".into(), value.to_string().as_bytes().into()),
     };
     let mut pushed = PushPullPack::new(&attr, DatatypeState::Creating);
     // Start Map with an approved tombstone that both new transactions overwrite.
@@ -286,7 +281,7 @@ fn can_keep_a_failed_creation_unpublished(
     let mut tx = (*transaction(&pushed.cuid, 1, Operation::new_counter_increase(7))).clone();
     match mutation {
         CreationMutation::WrongOperation => {
-            let mut invalid = Operation::new_variable_set(b"7".to_vec().into_boxed_slice());
+            let mut invalid = Operation::new_variable_set(b"7".as_slice().into());
             invalid.set_lamport(2);
             tx.push_operation(invalid);
         }
@@ -1159,7 +1154,7 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
     let mut server = test_server(&attr);
     let put = |key: &str, bytes: usize| {
         let value = format!("\"{}\"", "x".repeat(bytes));
-        Operation::new_map_put(key.into(), value.into_bytes().into_boxed_slice())
+        Operation::new_map_put(key.into(), value.as_bytes().into())
     };
     let mut pushed = PushPullPack::new(&attr, DatatypeState::Creating);
     pushed.transactions = vec![

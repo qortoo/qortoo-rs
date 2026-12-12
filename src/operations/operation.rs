@@ -81,9 +81,9 @@ mod tests_operation {
         assert_eq!(remove.tombstone_key(), Some("key"));
 
         for operation in [
-            Operation::new_map_put("key".into(), Box::default()),
+            Operation::new_map_put("key".into(), Default::default()),
             Operation::new_counter_increase(1),
-            Operation::new_variable_set(Box::default()),
+            Operation::new_variable_set(Default::default()),
             Operation::new_snapshot(Box::default()),
         ] {
             assert_eq!(operation.tombstone_key(), None);

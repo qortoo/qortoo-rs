@@ -73,23 +73,27 @@ impl VariableCrdt {
 
     pub(super) fn apply_set(
         &mut self,
-        value: &[u8],
         context: &OperationContext<'_>,
     ) -> Result<VariableSetOutcome, DatatypeError> {
-        if context.should_apply_lww(self.timestamp(), Some(self.value()), Some(value))? {
-            Ok(self.replace(value, context.timestamp()))
-        } else {
-            Ok(VariableSetOutcome::Unchanged)
+        let value = context.variable_input()?;
+        if !context.should_apply_lww(self.timestamp(), Some(self.value()), Some(value))? {
+            return Ok(VariableSetOutcome::Unchanged);
         }
+        let previous = std::mem::replace(
+            self,
+            Self {
+                value: Arc::clone(value),
+                timestamp: context.timestamp().clone(),
+            },
+        );
+        Ok(VariableSetOutcome::Applied { previous })
     }
 
     pub(crate) fn execute_local_operation(
         &mut self,
         context: &OperationContext<'_>,
     ) -> Result<LocalOperationOutcome, DatatypeError> {
-        let value = context.variable_input()?;
-
-        let VariableSetOutcome::Applied { previous } = self.apply_set(value, context)? else {
+        let VariableSetOutcome::Applied { previous } = self.apply_set(context)? else {
             return Err(InternalReason::ExecuteOperation(
                 datatype_msg::LOCAL_TIMESTAMP_NOT_ADVANCED.to_owned(),
             )
@@ -107,7 +111,7 @@ impl VariableCrdt {
         &mut self,
         context: &OperationContext<'_>,
     ) -> Result<Option<RollbackAction>, DatatypeError> {
-        let action = match self.apply_set(context.variable_input()?, context)? {
+        let action = match self.apply_set(context)? {
             VariableSetOutcome::Applied { previous } => {
                 Some(RollbackAction::Variable(VariableRollbackAction::Restore {
                     previous,
@@ -128,11 +132,6 @@ impl VariableCrdt {
                 Ok(())
             }
         }
-    }
-
-    fn replace(&mut self, value: &[u8], timestamp: &Timestamp) -> VariableSetOutcome {
-        let previous = std::mem::replace(self, Self::new(value, timestamp));
-        VariableSetOutcome::Applied { previous }
     }
 }
 

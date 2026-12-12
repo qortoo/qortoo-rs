@@ -91,7 +91,7 @@ impl Variable {
         &self,
         value: &T,
     ) -> Result<serde_json::Value, DatatypeError> {
-        let previous = self.set_encoded(encode_json_value(value)?)?;
+        let previous = self.set_encoded(encode_json_value(value)?.into())?;
         decode_json_value(&previous)
     }}
 
@@ -114,7 +114,7 @@ impl Variable {
 
     /// Shared write path: records `encoded` as an LWW set and returns the bytes the
     /// variable held just before it.
-    fn set_encoded(&self, encoded: Box<[u8]>) -> Result<Arc<[u8]>, DatatypeError> {
+    fn set_encoded(&self, encoded: Arc<[u8]>) -> Result<Arc<[u8]>, DatatypeError> {
         let op = Operation::new_variable_set(encoded);
         let ret = self
             .datatype
