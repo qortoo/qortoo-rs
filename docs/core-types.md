@@ -90,12 +90,20 @@ resolution compares timestamps; looking up or referencing one particular element
 element identities. Keeping the two separate means a distinguishing value can never quietly
 change which change wins a conflict.
 
-**List operations address elements by identity.** An internal List insert body carries an
-optional predecessor ID (absent at the head) and an ordered batch of values. An update
-pairs each target ID with its new value, and a removal carries only target IDs. Cloning
-a transaction shares each List body through an `Arc`, including the batch's backing
-buffer. Each JSON value has its own shared storage so retaining one value does not
-keep the whole batch alive. These internal bodies do not expose a public List API.
+**List operations address elements by identity.** An internal List insert body carries
+an optional predecessor ID and an ordered batch of values. On the originating replica,
+`predecessor_id(pos)` returns the ID of the visible element immediately before the
+insertion position, or `None` at the head. An update pairs each target ID with its new
+value, and a removal carries only target IDs. Cloning a transaction shares each List
+body through an `Arc`, including the batch's backing buffer. Each JSON value has its own
+shared storage so retaining one value does not keep the whole batch alive. These
+internal bodies do not expose a public List API.
+
+The internal List stores physical order separately from the ID-to-node index. Visible
+positions skip deleted nodes, but an incoming insert can still reference a retained
+tombstone. Starting just after the predecessor, the List skips nodes with a newer
+creation timestamp, then inserts the batch in input order. Each element receives the
+operation timestamp and a zero-based delimiter. Later value changes do not move it.
 
 **A client's own progress is mutable state; a timestamp is the immutable value taken from it.**
 A client's position advances as it works: its logical clock value moves forward after every

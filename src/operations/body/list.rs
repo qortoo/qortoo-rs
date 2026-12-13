@@ -12,8 +12,8 @@ use crate::{operations::Operation, types::element_id::ElementId};
 #[debug("ListInsertBody{}", self)]
 #[display("(count:{})", values.len())]
 pub struct ListInsertBody {
-    /// None denotes the head of the list.
-    pub(crate) after: Option<ElementId>,
+    /// ID immediately before the insertion position on the originating replica, or None at the head.
+    pub(crate) predecessor_id: Option<ElementId>,
     pub(crate) values: Vec<Arc<[u8]>>,
 }
 
@@ -33,12 +33,12 @@ pub struct ListRemoveBody {
 
 impl OperationBodyProperties for ListInsertBody {
     fn size(&self) -> u64 {
-        let anchor = if self.after.is_some() {
+        let predecessor_bytes = if self.predecessor_id.is_some() {
             ElementId::SIZE
         } else {
             0
         };
-        anchor
+        predecessor_bytes
             + self
                 .values
                 .iter()
@@ -79,9 +79,12 @@ impl OperationBodyProperties for ListRemoveBody {
     expect(dead_code, reason = "List writes are not wired to the SDK yet")
 )]
 impl Operation {
-    pub(crate) fn new_list_insert(after: Option<ElementId>, values: Vec<Arc<[u8]>>) -> Self {
+    pub(crate) fn new_list_insert(
+        predecessor_id: Option<ElementId>,
+        values: Vec<Arc<[u8]>>,
+    ) -> Self {
         Self::new(OperationBody::ListInsert(Arc::new(ListInsertBody {
-            after,
+            predecessor_id,
             values,
         })))
     }
@@ -156,7 +159,7 @@ mod tests {
                 (OperationBody::ListInsert(a), OperationBody::ListInsert(b)) => {
                     assert!(Arc::ptr_eq(a, b));
                     assert_eq!(a.values.as_ptr(), buffers.0);
-                    assert_eq!(a.after, Some(id(0)));
+                    assert_eq!(a.predecessor_id, Some(id(0)));
                 }
                 (OperationBody::ListUpdate(a), OperationBody::ListUpdate(b)) => {
                     assert!(Arc::ptr_eq(a, b));

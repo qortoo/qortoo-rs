@@ -22,8 +22,11 @@ pub(super) struct TimedNode {
 
 impl TimedNode {
     pub(super) fn logical_bytes(&self) -> Option<u64> {
-        let value_bytes = self.v.as_ref().map_or(0, |value| value.len() as u64);
-        LOGICAL_OVERHEAD_BYTES.checked_add(value_bytes)
+        Self::logical_bytes_for(self.v.as_ref().map_or(0, |value| value.len()))
+    }
+
+    pub(super) fn logical_bytes_for(value_len: usize) -> Option<u64> {
+        LOGICAL_OVERHEAD_BYTES.checked_add(value_len as u64)
     }
 
     pub(super) fn acknowledge_remove(&mut self, timestamp: &Timestamp, sseq: u64) {

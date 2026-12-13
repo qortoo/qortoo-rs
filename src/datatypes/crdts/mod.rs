@@ -1,6 +1,11 @@
 pub mod counter_crdt;
 mod crdt;
 mod execution;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "List execution is not registered yet")
+)]
+mod list_crdt;
 mod map_crdt;
 mod snapshot;
 mod timed_node;

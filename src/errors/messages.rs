@@ -54,6 +54,12 @@ pub(crate) mod datatype {
     pub(crate) const INVALID_ARGUMENT_PREFIX: &str = "invalid argument: ";
 
     pub(crate) const UNSUPPORTED_OPERATION: &str = "operation is not supported by this datatype";
+    pub(crate) const LIST_RANGE: &str = "invalid list position or count";
+    pub(crate) const LIST_INSERT_COUNT: &str = "invalid list insertion count";
+    pub(crate) const LIST_PREDECESSOR: &str =
+        "list insertion requires an existing predecessor with a lower Lamport time";
+    pub(crate) const LIST_DUPLICATE_ID: &str = "list element identity already exists";
+    pub(crate) const LIST_INVALID_JSON: &str = "invalid JSON in list operation";
     pub(crate) const STATE_SIZE_OVERFLOW: &str = "logical state size exceeds its accounting range";
 
     pub(crate) const COLLECTION_POLICY_VIOLATION_PREFIX: &str =

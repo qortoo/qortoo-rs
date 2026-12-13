@@ -39,9 +39,9 @@ impl Display for ElementId {
         write!(
             f,
             "[{}:{}:{}]",
-            self.timestamp.lamport(),
-            self.timestamp.cuid(),
-            self.delimiter
+            self.timestamp().lamport(),
+            self.timestamp().cuid(),
+            self.delimiter()
         )
     }
 }
