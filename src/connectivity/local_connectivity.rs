@@ -47,10 +47,10 @@ struct LocalDatatypeServers {
     retired_sub_gens: HashMap<ResourceID, HashMap<Cuid, u64>>,
     // A registration retired by deletion can carry a provisional DUID. Only the
     // actual deleted resource has a receipt that can acknowledge a retry.
-    deleted: HashMap<ResourceID, HashMap<Duid, Option<DeletionReceipt>>>,
+    deleted: HashMap<ResourceID, HashMap<Duid, Option<DestroyReceipt>>>,
 }
 
-struct DeletionReceipt {
+struct DestroyReceipt {
     r#type: DataType,
     cuid: Cuid,
     sub_gen: u64,
@@ -95,7 +95,7 @@ impl LocalDatatypeServers {
         let receipt = self.deleted.get(resource_id)?.get(&pushed.duid)?;
         let mut pulled = pushed.get_pulled_stub();
         pulled.state = DatatypeState::Disabled;
-        let is_retry = pushed.state == DatatypeState::Deleting
+        let is_retry = pushed.state == DatatypeState::Destroying
             && !pushed.is_readonly
             && pushed.error.is_none()
             && !pushed.has_sync_data()
@@ -306,7 +306,7 @@ impl LocalConnectivity {
         }
     }
 
-    fn delete_datatype(
+    fn destroy_datatype(
         &self,
         resource_id: &str,
         pushed: &PushPullPack,
@@ -335,7 +335,7 @@ impl LocalConnectivity {
             }
             deleted.insert(
                 pushed.duid.clone(),
-                Some(DeletionReceipt {
+                Some(DestroyReceipt {
                     r#type: pushed.r#type,
                     cuid: pushed.cuid.clone(),
                     sub_gen: pushed.sub_gen,
@@ -468,8 +468,8 @@ impl Connectivity for LocalConnectivity {
     fn push_pull(&self, pushed: &PushPullPack) -> Result<PushPullPack, ConnectivityError> {
         let resource_id = pushed.resource_id();
 
-        if pushed.state == DatatypeState::Deleting {
-            return self.delete_datatype(&resource_id, pushed);
+        if pushed.state == DatatypeState::Destroying {
+            return self.destroy_datatype(&resource_id, pushed);
         }
 
         // Keep registration and removal from replacing the resource during processing.

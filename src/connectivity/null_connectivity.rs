@@ -75,7 +75,7 @@ impl Connectivity for NullConnectivity {
                 }
                 self.push_transaction(pushed, &mut pulled);
             }
-            DatatypeState::Deleting => {
+            DatatypeState::Destroying => {
                 pulled.state = DatatypeState::Disabled;
             }
             DatatypeState::Disabled => {
@@ -143,7 +143,7 @@ mod tests_null_connectivity {
     }
 
     #[test]
-    fn can_delete_a_standalone_datatype() {
+    fn can_destroy_a_standalone_datatype() {
         let client = Client::builder(get_test_collection_name!(), "standalone")
             .build_and_open()
             .unwrap();
@@ -155,7 +155,7 @@ mod tests_null_connectivity {
         counter.increase().unwrap();
         counter.sync().unwrap();
 
-        counter.delete().unwrap();
+        counter.destroy().unwrap();
         awaitility::at_most(Duration::from_secs(2)).until(|| {
             counter.get_state() == DatatypeState::Disabled && client.get_datatype(&key).is_none()
         });

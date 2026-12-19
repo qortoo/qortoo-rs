@@ -70,11 +70,11 @@ impl DatatypeSet {
     }
 
     /// Schedules deletion of the entire subscribed datatype.
-    pub fn delete(&self) -> Result<(), crate::DatatypeError> {
+    pub fn destroy(&self) -> Result<(), crate::DatatypeError> {
         match self {
-            Self::Counter(counter) => counter.delete(),
-            Self::Variable(variable) => variable.delete(),
-            Self::Map(map) => map.delete(),
+            Self::Counter(counter) => counter.destroy(),
+            Self::Variable(variable) => variable.destroy(),
+            Self::Map(map) => map.destroy(),
         }
     }
 

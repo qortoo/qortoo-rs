@@ -105,14 +105,9 @@ Variable its JSON value, and Map an object containing live entries, including JS
 The output is caller-owned, and JSON formatting and object key order may vary. On error,
 the output is `{NULL, 0}` and `err_out` carries the error code.
 
-ABI 1.4 adds `qortoo_datatype_delete` on the shared handle. It schedules deletion of the
-datatype resource. In manual mode call `qortoo_datatype_sync` on the same handle to confirm
-deletion, and retry synchronization on that handle after a transient failure while it remains
-`Deleting`. The caller still releases the concrete handle with its usual free function.
-The requester observes confirmation through the existing state callback. A peer observes
-`Disabled` and a server rejection with code `213`, which is shared by all server rejections.
-See [Datatype State](datatype-state.md#rules-and-guarantees) for the lifecycle and the handling
-of pending edits.
+ABI 1.4 exports `qortoo_datatype_destroy` on the shared handle to schedule deletion of the entire datatype. In manual mode, call `qortoo_datatype_sync` on the same handle to confirm deletion. After a transient failure, retry synchronization while the handle remains `Destroying` (5). The caller still releases the concrete handle with its usual free function.
+
+The requester observes confirmation through the existing state callback. A peer observes `Disabled` and a server rejection with code `213`, which is shared by all server rejections. See [Datatype State](datatype-state.md#rules-and-guarantees) for the lifecycle and the handling of pending edits.
 
 **Foreign userdata is released exactly once, on every path, including failure.** A handler or
 transaction registration carries userdata as a plain integer the binding chose, never a pointer
@@ -144,11 +139,9 @@ Product-authored message wording comes from `src/errors/messages.rs`, shared wit
 through a private source inclusion in `qortoo-ffi/src/lib.rs`. Keep that relative path intact
 when moving either crate. The FFI build script also watches the shared file for changes.
 
-**ABI compatibility is a major/minor contract checked before any other call.** A binding
-compares the major version it was built against with what the linked library reports; a
-mismatch means struct layouts, symbol names, or calling conventions may disagree, and the
-binding must refuse to proceed rather than risk undefined behavior. The minor version only ever
-adds symbols; it never removes or changes one within the same major version.
+**Bindings check the ABI major version before any other call.** A binding must refuse to proceed if the linked library reports a different major version. Breaking changes to exported symbols, struct layouts, or calling conventions require a major version increase. Adding symbols without breaking existing ones increases the minor version.
+
+Before the first stable release, a symbol rename alone may retain the same ABI version. For example, ABI 1.4 identifies builds both before and after the rename to `qortoo_datatype_destroy`. Use the header and static library from the SDK revision pinned by the binding. A matching version alone cannot detect a missing symbol.
 
 Core errors expose `code()`, which FFI uses directly for out-parameters and error callbacks.
 The core mapping is exhaustive: adding a variant requires assigning its code before the core

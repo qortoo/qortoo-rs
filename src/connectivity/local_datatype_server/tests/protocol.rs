@@ -50,7 +50,7 @@ fn can_reject_deletion_with_transactions_without_changing_backend_state(#[case] 
     let sseq_history_prunable = server.synced.sseq_history_prunable();
     let sseq_history_pruned = server.synced.sseq_history_pruned;
 
-    pushed.state = DatatypeState::Deleting;
+    pushed.state = DatatypeState::Destroying;
     pushed.checkpoint = CheckPoint::default();
     pushed.transactions = vec![transaction(
         &pushed.cuid,

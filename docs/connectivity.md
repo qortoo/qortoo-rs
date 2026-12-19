@@ -353,17 +353,9 @@ out and injecting an error on what comes back. It is reachable only from test bu
 
 ### Datatype deletion
 
-LocalConnectivity accepts a deletion from an active read-write subscription. The request
-carries the target DUID and subscription generation. It leaves transactions, snapshots,
-pagination, checkpoints, and GC progress at their default values.
-The backend removes the resource from the active registry and records completion under the
-same registry lock. Earlier writes may be accepted into the deleted resource. Later requests
-for its DUID receive `ResourceDeleted`, which ends the old subscription without snapshot
-recovery. The deletion exchange sends connected peers an `Event::Notify` carrying a deletion
-notification tied to their subscription generation. Registration for a retired DUID returns
-`ResourceDeleted`.
-During automatic recovery, this error ends the old subscription before another Push/Pull.
-A later Push/Pull from an old handle also reports `ResourceDeleted`.
+LocalConnectivity accepts a `Destroying` request from an active read-write subscription. The request carries the target DUID and subscription generation. It leaves transactions, snapshots, pagination, checkpoints, and GC progress at their default values.
+
+The backend removes the resource from the active registry and records completion under the same registry lock. Earlier writes may be accepted into the deleted resource. Connected peers receive an `Event::Notify` carrying `Notification::DatatypeDeleted` for their subscription generation. If a peer misses the notification, its next Push/Pull returns `ResourceDeleted`, ending the old subscription without snapshot recovery. Registration for a retired DUID also returns `ResourceDeleted`, stopping automatic recovery before another Push/Pull.
 
 The backend retains one receipt per deleted DUID for its in-memory lifetime. A retry by
 the original requester and generation receives the same success even if another resource
@@ -372,7 +364,7 @@ request cannot revive a handle registered before deletion. A new creation on tha
 requires a fresh matching registration and a new DUID. Snapshot bootstrap gives a new
 subscriber the replacement DUID and its state.
 
-The default backend, NullConnectivity, always acknowledges a `Deleting` request with
+The default backend, NullConnectivity, always acknowledges a `Destroying` request with
 `Disabled`. The client detaches its own handle.
 
 

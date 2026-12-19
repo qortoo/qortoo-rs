@@ -10,7 +10,10 @@ fn can_retry_a_committed_deletion_without_affecting_the_recreated_datatype() {
     let owner = f.client("owner");
     let a = f.create_counter(&owner);
     a.increase_by(10).unwrap();
-    assert!(matches!(a.delete(), Err(DatatypeError::NotWritable(_))));
+    assert_eq!(
+        a.destroy().unwrap_err().to_string(),
+        "[E206] not writable: destroy is only allowed in Subscribed state, current state is Creating"
+    );
     assert_eq!(a.get_state(), DatatypeState::Creating);
     a.sync().unwrap();
     a.increase().unwrap();
@@ -55,7 +58,7 @@ fn can_retry_a_committed_deletion_without_affecting_the_recreated_datatype() {
     let request = Arc::new(parking_lot::Mutex::new(None));
     let observed = request.clone();
     interceptor.set_before_push(move |push| {
-        assert_eq!(push.state, DatatypeState::Deleting);
+        assert_eq!(push.state, DatatypeState::Destroying);
         assert!(!push.has_sync_data());
         *observed.lock() = Some(push.get_pulled_stub());
     });
@@ -67,11 +70,12 @@ fn can_retry_a_committed_deletion_without_affecting_the_recreated_datatype() {
             .mapping())
     });
 
-    owner.delete_datatype(&f.key).unwrap();
-    a.delete().unwrap();
+    owner.destroy_datatype(&f.key).unwrap();
+    assert_eq!(a.get_state(), DatatypeState::Destroying);
+    a.destroy().unwrap();
     assert!(a.increase().is_err());
     assert!(matches!(a.sync(), Err(DatatypeError::SyncFailed(_))));
-    assert_eq!(a.get_state(), DatatypeState::Deleting);
+    assert_eq!(a.get_state(), DatatypeState::Destroying);
     assert!(!owner_wired.core.mutable.read().push_buffer.is_empty());
     assert!(owner.get_datatype(&f.key).is_some());
     assert!(
@@ -86,8 +90,8 @@ fn can_retry_a_committed_deletion_without_affecting_the_recreated_datatype() {
     });
     assert!(peer_wired.core.mutable.read().push_buffer.is_empty());
 
-    let delete = request.lock().take().unwrap();
-    let replay = f.connectivity.push_pull(&delete).unwrap();
+    let destroy_request = request.lock().take().unwrap();
+    let replay = f.connectivity.push_pull(&destroy_request).unwrap();
     assert_eq!(replay.state, DatatypeState::Disabled);
     assert!(replay.error.is_none());
     assert!(matches!(
@@ -97,7 +101,7 @@ fn can_retry_a_committed_deletion_without_affecting_the_recreated_datatype() {
 
     let replacement_client = f.client("replacement");
     let b = f.create_counter(&replacement_client);
-    let mut stale = delete.get_pulled_stub();
+    let mut stale = destroy_request.get_pulled_stub();
     for state in [
         DatatypeState::Creating,
         DatatypeState::SubscribingOrCreating,
@@ -121,14 +125,14 @@ fn can_retry_a_committed_deletion_without_affecting_the_recreated_datatype() {
         DatatypeState::Creating,
         DatatypeState::SubscribingOrCreating,
         DatatypeState::Unsubscribing,
-        DatatypeState::Deleting,
+        DatatypeState::Destroying,
     ] {
         stale.state = state;
-        stale.sub_gen = delete.sub_gen + 1;
+        stale.sub_gen = destroy_request.sub_gen + 1;
         stale.transactions.clear();
         if matches!(state, DatatypeState::Subscribed | DatatypeState::Creating) {
             stale.transactions.push(transaction(
-                &delete.cuid,
+                &destroy_request.cuid,
                 3,
                 Operation::new_counter_increase(100),
             ));
@@ -145,7 +149,7 @@ fn can_retry_a_committed_deletion_without_affecting_the_recreated_datatype() {
         Ok(())
     });
     assert!(matches!(a.sync(), Err(DatatypeError::SyncFailed(_))));
-    assert_eq!(a.get_state(), DatatypeState::Deleting);
+    assert_eq!(a.get_state(), DatatypeState::Destroying);
 
     // An error from the wrong generation also cannot end the pending deletion.
     interceptor.set_after_pull(|pull| {
@@ -156,19 +160,26 @@ fn can_retry_a_committed_deletion_without_affecting_the_recreated_datatype() {
         Ok(())
     });
     assert!(matches!(a.sync(), Err(DatatypeError::SyncFailed(_))));
-    assert_eq!(a.get_state(), DatatypeState::Deleting);
+    assert_eq!(a.get_state(), DatatypeState::Destroying);
     interceptor.set_after_pull(|_| Ok(()));
     a.sync().unwrap();
     assert_eq!(a.get_state(), DatatypeState::Disabled);
+    assert_eq!(a.get_value(), 11);
     assert!(owner_wired.core.mutable.read().push_buffer.is_empty());
     assert!(owner.get_datatype(&f.key).is_none());
 
     let subscriber = f.subscribe_counter(&owner);
     subscriber.sync().unwrap();
     assert_eq!(subscriber.get_value(), 22);
-    b.delete().unwrap();
+    b.destroy().unwrap();
     b.sync().unwrap();
-    assert!(f.connectivity.push_pull(&delete).unwrap().error.is_none());
+    assert!(
+        f.connectivity
+            .push_pull(&destroy_request)
+            .unwrap()
+            .error
+            .is_none()
+    );
 }
 
 #[test]
@@ -182,7 +193,7 @@ fn can_reject_a_readonly_deletion_even_if_the_wire_flag_is_cleared() {
     let reader = f.subscribe_counter_readonly(&reader_client);
     reader.sync().unwrap();
     assert!(matches!(
-        reader.delete(),
+        reader.destroy(),
         Err(DatatypeError::ReadonlyViolation)
     ));
 
@@ -193,7 +204,7 @@ fn can_reject_a_readonly_deletion_even_if_the_wire_flag_is_cleared() {
         .unwrap();
     let mut pushed = PushPullPack::with_sub_gen(
         &wired.core.attr,
-        DatatypeState::Deleting,
+        DatatypeState::Destroying,
         wired.subscription_identity().1,
     );
     pushed.is_readonly = false;
@@ -207,11 +218,11 @@ fn can_reject_a_readonly_deletion_even_if_the_wire_flag_is_cleared() {
 
     a.increase().unwrap();
     f.interceptor(&owner).set_before_push(|push| {
-        if push.state == DatatypeState::Deleting {
+        if push.state == DatatypeState::Destroying {
             push.is_readonly = true;
         }
     });
-    a.delete().unwrap();
+    a.destroy().unwrap();
     assert!(matches!(a.sync(), Err(DatatypeError::ReadonlyViolation)));
     assert_eq!(a.get_state(), DatatypeState::Subscribed);
     a.sync().unwrap();
@@ -248,7 +259,7 @@ fn can_end_a_deleted_subscription_without_snapshot_recovery(#[case] unsubscribe:
         .register(peer_wired.clone(), intercept)
         .unwrap();
 
-    a.delete().unwrap();
+    a.destroy().unwrap();
     a.sync().unwrap();
     assert!(matches!(
         peer_events.try_recv().unwrap(),
@@ -298,7 +309,7 @@ fn can_reject_deletion_of_a_different_resource_identity(#[case] wrong_duid: bool
         .unwrap();
     let mut request = PushPullPack::with_sub_gen(
         &wired.core.attr,
-        DatatypeState::Deleting,
+        DatatypeState::Destroying,
         wired.subscription_identity().1,
     );
     if wrong_duid {
@@ -373,7 +384,7 @@ fn can_release_a_deleted_server_while_a_readonly_subscription_response_is_in_fli
     thread::scope(|scope| {
         let subscribing = scope.spawn(|| reader.sync());
         let snapshot = in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
-        counter.delete().unwrap();
+        counter.destroy().unwrap();
         counter.sync().unwrap();
         assert!(server.upgrade().is_none());
         assert!(snapshot.upgrade().is_some());
@@ -422,7 +433,7 @@ fn can_stop_snapshot_recovery_when_registration_finds_a_deleted_datatype() {
     thread::scope(|scope| {
         let syncing = scope.spawn(|| peer.sync());
         in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
-        a.delete().unwrap();
+        a.destroy().unwrap();
         a.sync().unwrap();
         resume.send(()).unwrap();
         assert!(matches!(
@@ -453,11 +464,11 @@ fn can_continue_deletion_when_an_earlier_sync_requires_resubscription() {
     let push_states = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let observed = push_states.clone();
     interceptor.set_before_push(move |push| observed.lock().push(push.state));
-    let deleting = parking_lot::Mutex::new(Some(replica.clone()));
+    let destroying = parking_lot::Mutex::new(Some(replica.clone()));
     interceptor.set_after_push_pull(move || {
-        if let Some(replica) = deleting.lock().take() {
-            replica.delete().unwrap();
-            assert_eq!(replica.get_state(), DatatypeState::Deleting);
+        if let Some(replica) = destroying.lock().take() {
+            replica.destroy().unwrap();
+            assert_eq!(replica.get_state(), DatatypeState::Destroying);
         }
     });
 
@@ -470,7 +481,7 @@ fn can_continue_deletion_when_an_earlier_sync_requires_resubscription() {
     ));
     assert_eq!(
         *push_states.lock(),
-        [DatatypeState::Subscribed, DatatypeState::Deleting]
+        [DatatypeState::Subscribed, DatatypeState::Destroying]
     );
     assert_eq!(replica.get_state(), DatatypeState::Disabled);
     assert!(client.get_datatype(&f.key).is_none());
@@ -497,8 +508,8 @@ fn can_confirm_deletion_requested_during_an_earlier_sync() {
     thread::scope(|scope| {
         let syncing = scope.spawn(|| counter.sync());
         in_flight.recv_timeout(Duration::from_secs(5)).unwrap();
-        counter.delete().unwrap();
-        assert_eq!(counter.get_state(), DatatypeState::Deleting);
+        counter.destroy().unwrap();
+        assert_eq!(counter.get_state(), DatatypeState::Destroying);
         resume.send(()).unwrap();
         syncing.join().unwrap().unwrap();
     });
@@ -517,11 +528,11 @@ fn can_complete_a_realtime_deletion_and_detach_the_handle() {
     let counter = f.create_counter(&owner);
     counter.sync().unwrap();
     counter
-        .transaction("cannot-delete-in-transaction", |transaction| {
-            assert!(matches!(
-                transaction.delete(),
-                Err(DatatypeError::Disallowed(_))
-            ));
+        .transaction("cannot-destroy-in-transaction", |transaction| {
+            assert_eq!(
+                transaction.destroy().unwrap_err().to_string(),
+                "[E205] operation not allowed: cannot destroy a datatype from inside its transaction"
+            );
             Ok(())
         })
         .unwrap();
@@ -554,7 +565,7 @@ fn can_complete_a_realtime_deletion_and_detach_the_handle() {
         }),
     );
     f.connectivity.set_realtime(true);
-    counter.delete().unwrap();
+    counter.destroy().unwrap();
     assert_eq!(
         state_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
         (peer_addr, DatatypeState::Disabled),
@@ -566,7 +577,7 @@ fn can_complete_a_realtime_deletion_and_detach_the_handle() {
     assert!(peer_client.get_datatype(&f.key).is_none());
     assert_eq!(
         confirmed_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
-        DatatypeState::Deleting
+        DatatypeState::Destroying
     );
     assert!(owner.get_datatype(&f.key).is_none());
     assert!(

@@ -10,7 +10,9 @@ use std::ffi::c_char;
 use crate::util::to_owned_c_string;
 
 /// ABI major version this build implements. Bump on any breaking change to exported
-/// symbols, struct layout, or calling convention.
+/// symbols, struct layout, or calling convention. Before the first stable release,
+/// a symbol rename alone may keep the same ABI version. Build bindings with the
+/// header and library from the matching SDK revision.
 pub const QORTOO_ABI_VERSION_MAJOR: u32 = 1;
 /// ABI minor version this build implements. Bump when symbols are added without
 /// breaking existing ones; reset to 0 when the major version bumps.
@@ -22,7 +24,7 @@ pub const QORTOO_ABI_VERSION_MAJOR: u32 = 1;
 /// - 1: separate client construction and registration.
 /// - 2: Map handles, raw JSON operations, and transactions.
 /// - 3: JSON reads through the shared datatype handle.
-/// - 4: Datatype deletion through the shared handle.
+/// - 4: Whole-datatype deletion through `qortoo_datatype_destroy`.
 pub const QORTOO_ABI_VERSION_MINOR: u32 = 4;
 
 /// Returns the ABI major version this library implements. Compare against the value

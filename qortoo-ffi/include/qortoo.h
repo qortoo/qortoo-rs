@@ -55,7 +55,9 @@
 
 /**
  * ABI major version this build implements. Bump on any breaking change to exported
- * symbols, struct layout, or calling convention.
+ * symbols, struct layout, or calling convention. Before the first stable release,
+ * a symbol rename alone may keep the same ABI version. Build bindings with the
+ * header and library from the matching SDK revision.
  */
 #define QORTOO_ABI_VERSION_MAJOR 1
 
@@ -70,7 +72,7 @@
  * - 1: separate client construction and registration.
  * - 2: Map handles, raw JSON operations, and transactions.
  * - 3: JSON reads through the shared datatype handle.
- * - 4: Datatype deletion through the shared handle.
+ * - 4: Whole-datatype deletion through `qortoo_datatype_destroy`.
  */
 #define QORTOO_ABI_VERSION_MINOR 4
 
@@ -472,10 +474,10 @@ void qortoo_datatype_unsubscribe(const struct QortooDatatype *datatype,
 /**
  * Schedules deletion of the entire datatype. With manual connectivity, call
  * `qortoo_datatype_sync` on the same handle to confirm deletion. If sync fails
- * transiently, retry sync on that handle while the datatype remains Deleting.
+ * transiently, retry sync on that handle while the datatype remains Destroying.
  * The caller retains ownership of the concrete handle.
  */
-void qortoo_datatype_delete(const struct QortooDatatype *datatype, struct QortooError *err_out);
+void qortoo_datatype_destroy(const struct QortooDatatype *datatype, struct QortooError *err_out);
 
 /**
  * Registers (or replaces) a handler at `priority`. Callbacks arrive on Qortoo tokio

@@ -96,9 +96,9 @@ pub(crate) mod datatype {
 
     pub(crate) const UNEXPECTED_RETURN_TYPE: &str = "unexpected return type";
 
-    pub(crate) const DELETE_OPERATION: &str = "delete";
-    pub(crate) const DELETE_ON_TRANSACTION_OWNER: &str =
-        "cannot delete a datatype from inside its transaction";
+    pub(crate) const DESTROY_OPERATION: &str = "destroy";
+    pub(crate) const DESTROY_ON_TRANSACTION_OWNER: &str =
+        "cannot destroy a datatype from inside its transaction";
     pub(crate) const UNSUBSCRIBE_OPERATION: &str = "unsubscribe";
 
     pub(crate) fn not_writable(key: impl Display, state: impl Debug) -> String {
@@ -164,9 +164,9 @@ pub(crate) mod sync {
 
     pub(crate) const DISABLED_PUSH: &str = "disabled client attempted push";
 
-    pub(crate) const DELETE_WITH_DATA: &str =
+    pub(crate) const DESTROY_WITH_DATA: &str =
         "deletion must not include transactions, a snapshot, or more pages";
-    pub(crate) const INVALID_DELETE_RESPONSE: &str = "invalid datatype deletion response";
+    pub(crate) const INVALID_DESTROY_RESPONSE: &str = "invalid datatype deletion response";
     pub(crate) const RESOURCE_DELETED: &str =
         "datatype was deleted and unconfirmed local edits are discarded";
 
