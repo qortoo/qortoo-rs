@@ -33,6 +33,7 @@ layers that wrap each other.
 | [Counter](counter.md) | Cumulative `i64` arithmetic, wrapping semantics, and rollback by recorded inverse |
 | [Variable](variable.md) | LWW `Variable` datatype: JSON value contract, timestamp precedence, exact-restore rollback, and snapshot format |
 | [Map](map.md) | Per-key LWW JSON values, public API, tombstones, rollback, and snapshots |
+| [Datatype Operation Complexity](operation-complexity.md) | How entry counts, key and value sizes, transactions and deletions affect operation costs |
 | [Snapshot Format](snapshot-format.md) | Common QTSN envelope, Counter/Variable schemas, Map CUID table and blocks, compression, and validation |
 | [Connectivity](connectivity.md) | `Connectivity` trait, `NullConnectivity`, `LocalConnectivity`/`LocalDatatypeServer`, and `WiredInterceptor` |
 | [Handler System](handler-system.md) | `DatatypeHandler`, `HandlersManager`, priority-based async dispatch |
