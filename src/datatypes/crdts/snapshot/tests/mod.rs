@@ -1,17 +1,19 @@
 mod allocation_tracking;
 mod lifecycle_benchmark;
 
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 use super::{
     SnapshotCodec, buffer_with_capacity,
     counter::SnapshotCounter,
     map::{SnapshotMapBlock, SnapshotMapRow, padding},
+    payload::encode_payload,
     variable::SnapshotVariable,
-    wire::{Codec, HEADER_BYTES, decode_frame, encode_frame, encode_payload, write_size},
+    wire::{HEADER_BYTES, decode_frame, encode_frame, write_size},
 };
 use crate::{
-    SnapshotCompression, SnapshotErrorReason, SnapshotLimits as Limits, SnapshotWriteOptions,
+    SnapshotCodecKind as Codec, SnapshotCompression, SnapshotErrorReason, SnapshotLimits as Limits,
+    SnapshotWriteOptions,
     datatypes::crdts::{
         counter_crdt::CounterCrdt, map_crdt::MapCrdt, timed_node::TimedNode,
         variable_crdt::VariableCrdt,
@@ -44,7 +46,7 @@ fn fixture(count: usize) -> MapCrdt {
         let node = if i % 2 == 0 {
             TimedNode::tombstone(ts, None)
         } else {
-            TimedNode::live(ts, Arc::from(&b"null"[..]))
+            TimedNode::live(ts, b"null".as_slice().try_into().unwrap())
         };
         state
             .replace(format!("k{i:04}").into(), Some(node))

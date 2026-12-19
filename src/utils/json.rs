@@ -32,7 +32,30 @@ impl TryFrom<Arc<[u8]>> for JsonBytes {
     }
 }
 
+impl TryFrom<&[u8]> for JsonBytes {
+    type Error = DatatypeError;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        validate_json_str(bytes)?;
+        Ok(Self(bytes.into()))
+    }
+}
+
+impl std::ops::Deref for JsonBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 impl JsonBytes {
+    pub(crate) fn as_str(&self) -> &str {
+        // SAFETY: Both constructors validate UTF-8 before storing the bytes.
+        // The private Arc is immutable and callers only receive shared references.
+        unsafe { std::str::from_utf8_unchecked(&self.0) }
+    }
+
     pub(crate) fn as_shared(&self) -> &Arc<[u8]> {
         &self.0
     }
@@ -93,6 +116,25 @@ mod tests {
             name: "qortoo".to_string(),
             age: 3,
             tags: vec!["crdt".to_string(), "lww".to_string()],
+        }
+    }
+
+    #[test]
+    fn can_borrow_original_json_text_from_validated_bytes() {
+        let text = "  [\"한글\", 1.00]\n";
+        let shared: Arc<[u8]> = text.as_bytes().into();
+        for value in [
+            JsonBytes::try_from(text.as_bytes()).unwrap(),
+            JsonBytes::try_from(shared).unwrap(),
+        ] {
+            assert_eq!(value.as_str(), text);
+            assert_eq!(value.as_str().as_ptr(), value.as_shared().as_ptr());
+        }
+        for invalid in [b"\"\xff\"".as_slice(), b"1 2", b"{"] {
+            assert!(matches!(
+                JsonBytes::try_from(invalid),
+                Err(DatatypeError::ValueConversion(_))
+            ));
         }
     }
 

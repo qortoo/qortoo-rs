@@ -6,7 +6,7 @@ use super::{
     timed_node::TimedNode,
 };
 use crate::{
-    DatatypeError,
+    DatatypeError, SnapshotErrorReason,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::body::{ListInsertBody, ListRemoveBody, ListUpdateBody, OperationBody},
@@ -43,6 +43,25 @@ enum ListChange {
 }
 
 impl ListCrdt {
+    pub(super) fn nodes(&self) -> &ListArena {
+        &self.nodes
+    }
+
+    pub(super) fn append_snapshot_entry(
+        &mut self,
+        id: ElementId,
+        node: TimedNode,
+    ) -> Result<(), SnapshotErrorReason> {
+        if self.nodes.slot_for_id(&id).is_some() {
+            return Err(SnapshotErrorReason::Invalid);
+        }
+        self.logical_bytes = Self::bytes_after_entry(self.logical_bytes, node.value_len())
+            .ok_or(SnapshotErrorReason::LimitExceeded)?;
+        self.live_count += usize::from(node.v.is_some());
+        self.nodes.append(id, node);
+        Ok(())
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.live_count
     }
@@ -54,7 +73,7 @@ impl ListCrdt {
     pub(crate) fn shared_live_values(&self) -> Vec<Arc<[u8]>> {
         self.nodes
             .iter()
-            .filter_map(|(_, node)| node.v.clone())
+            .filter_map(|(_, node)| node.shared_value())
             .collect()
     }
 
@@ -112,6 +131,12 @@ impl ListCrdt {
             .or(previous))
     }
 
+    fn bytes_after_entry(bytes: u64, value_len: usize) -> Option<u64> {
+        bytes
+            .checked_add(ElementId::SIZE)?
+            .checked_add(TimedNode::logical_bytes_for(value_len)?)
+    }
+
     /// Check the whole batch before linking any nodes. An earlier element
     /// of a replayed batch may already have been reclaimed, so check every ID.
     fn validate_insert_and_measure(
@@ -131,9 +156,7 @@ impl ListCrdt {
             {
                 return Err(execution_error(msg::DUPLICATE_ELEMENT_ID));
             }
-            bytes = TimedNode::logical_bytes_for(value.as_shared().len())
-                .and_then(|n| n.checked_add(ElementId::SIZE))
-                .and_then(|n| bytes.checked_add(n))
+            bytes = Self::bytes_after_entry(bytes, value.len())
                 .ok_or_else(|| execution_error(msg::STATE_SIZE_OVERFLOW))?;
         }
         Ok(bytes)
@@ -167,7 +190,7 @@ impl ListCrdt {
         self.nodes.reserve(count);
         for (index, value) in body.values.iter().enumerate() {
             let id = ElementId::new(ts, index as u32);
-            let node = TimedNode::live(ts.clone(), Arc::clone(value.as_shared()));
+            let node = TimedNode::live(ts.clone(), value.clone());
             previous = Some(self.nodes.insert_after_slot(previous, id, node));
         }
         self.live_count += count;
@@ -182,9 +205,7 @@ impl ListCrdt {
     ) -> Result<Option<ListRollbackAction>, DatatypeError> {
         self.update_or_remove(
             context,
-            body.entries
-                .iter()
-                .map(|(id, value)| (id, Some(value.as_shared()))),
+            body.entries.iter().map(|(id, value)| (id, Some(value))),
         )
     }
 
@@ -201,7 +222,7 @@ impl ListCrdt {
     fn update_or_remove<'a>(
         &mut self,
         context: &OperationContext<'_>,
-        targets: impl ExactSizeIterator<Item = (&'a ElementId, Option<&'a Arc<[u8]>>)>,
+        targets: impl ExactSizeIterator<Item = (&'a ElementId, Option<&'a JsonBytes>)>,
     ) -> Result<Option<ListRollbackAction>, DatatypeError> {
         let count = targets.len();
         if count == 0 {
@@ -248,7 +269,7 @@ impl ListCrdt {
     fn replacement(
         context: &OperationContext<'_>,
         current: &TimedNode,
-        value: Option<&Arc<[u8]>>,
+        value: Option<&JsonBytes>,
     ) -> Result<Option<TimedNode>, DatatypeError> {
         let ts = context.timestamp();
         if let Some(value) = value {
@@ -257,7 +278,7 @@ impl ListCrdt {
             {
                 return Ok(None);
             }
-            return Ok(Some(TimedNode::live(ts.clone(), Arc::clone(value))));
+            return Ok(Some(TimedNode::live(ts.clone(), value.clone())));
         }
 
         // Remove wins over every update. Only compare timestamps between
@@ -308,8 +329,7 @@ impl OperationExecutor for ListCrdt {
                 .node_by_id(id)
                 .ok_or_else(|| execution_error(msg::INVALID_OPERATION_TARGET))?;
             node.validate_local_timestamp(context.timestamp())?;
-            node.v
-                .clone()
+            node.shared_value()
                 .ok_or_else(|| execution_error(msg::TARGET_ALREADY_DELETED))
         };
         let result = match context.body() {

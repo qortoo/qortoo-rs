@@ -660,3 +660,123 @@ fn can_detect_a_late_id_collision_after_the_first_element_was_collected() {
     assert!(list == before);
     check(&list, &["2"]);
 }
+
+#[test]
+fn can_resume_list_edits_from_a_snapshot_in_link_order() {
+    use crate::{
+        SnapshotCodecKind, SnapshotCompression, SnapshotLimits, SnapshotWriteOptions,
+        datatypes::crdts::SnapshotHead,
+    };
+    let created = timestamp(1, 1);
+    let removed = ElementId::new(&created, 15);
+    let last = ElementId::new(&created, 31);
+    let mut replay = ListCrdt::default();
+    apply(&mut replay, &created, None, &["null"; 32]).unwrap();
+    apply(&mut replay, &timestamp(2, 2), Some(removed.clone()), &["2"]).unwrap();
+    execute(
+        &mut replay,
+        &timestamp(2, 3),
+        update(&[(last.clone(), "3")]),
+        Some(3),
+    )
+    .unwrap();
+    execute(
+        &mut replay,
+        &timestamp(3, 5),
+        Operation::new_list_remove(vec![removed.clone()]),
+        Some(4),
+    )
+    .unwrap();
+    execute(
+        &mut replay,
+        &timestamp(2, 4),
+        Operation::new_list_remove(vec![removed.clone()]),
+        Some(5),
+    )
+    .unwrap();
+    let head = Some(SnapshotHead {
+        sseq: 5,
+        lamport: 5,
+    });
+    let edit = |list: &mut ListCrdt| {
+        apply(list, &timestamp(1, 6), Some(removed.clone()), &["6"]).unwrap();
+        execute(
+            list,
+            &timestamp(3, 7),
+            update(&[(last.clone(), "7")]),
+            Some(7),
+        )
+        .unwrap();
+        list.nodes.check_links();
+    };
+    let mut expected = replay.clone();
+    edit(&mut expected);
+    for codec in [1, 2].into_iter().filter_map(SnapshotCodecKind::from_id) {
+        for compression in [0, 1].into_iter().filter_map(SnapshotCompression::from_id) {
+            let options = SnapshotWriteOptions { codec, compression };
+            let bytes = Crdt::List(replay.clone())
+                .encode_snapshot(options, SnapshotLimits::UNLIMITED)
+                .unwrap();
+            assert_eq!(bytes[5], 4);
+            let mut target = Crdt::List(ListCrdt::default());
+            target
+                .restore_snapshot(&bytes, SnapshotLimits::UNLIMITED, head)
+                .unwrap();
+            let Crdt::List(mut restored) = target else {
+                unreachable!()
+            };
+            assert_eq!(restored, replay);
+            assert_eq!(restored.visible_ids(31, 1).unwrap().next(), Some(&last));
+            edit(&mut restored);
+            assert_eq!(restored, expected);
+        }
+    }
+}
+
+#[test]
+fn can_continue_the_writer_clock_after_an_empty_list_snapshot() {
+    use crate::{
+        DataType, SnapshotLimits,
+        datatypes::{common::new_attribute, mutable::MutableDatatype},
+        types::checkpoint::CheckPoint,
+        utils::test_utils::snapshot_write_options,
+    };
+    // Until List registration, supply the internal CRDT directly to the shared receiver.
+    let mut receiver = MutableDatatype::new(
+        new_attribute!(DataType::Map),
+        Default::default(),
+        Default::default(),
+    );
+    receiver.crdt = Crdt::List(ListCrdt::default());
+    let writer = receiver.op_id.cuid.clone();
+    let bytes = receiver
+        .crdt
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .unwrap();
+    let mut tx = Transaction::new(&Cuid::new_nil(), 0);
+    tx.sseq = 8;
+    let snapshot = Operation::new_snapshot(bytes);
+    tx.push_operation(snapshot);
+    let original = receiver.op_id.clone();
+    assert!(matches!(
+        receiver.apply_snapshot_transaction(&tx, &CheckPoint::new(8, 2)),
+        Err(DatatypeError::SnapshotDecode(
+            crate::SnapshotErrorReason::Invalid
+        ))
+    ));
+    assert_eq!(receiver.op_id, original);
+    tx.operations[0].set_lamport(12);
+    receiver
+        .apply_snapshot_transaction(&tx, &CheckPoint::new(8, 2))
+        .unwrap();
+    receiver
+        .execute_local_operation(Operation::new_list_insert(None, vec![json("1")]))
+        .unwrap();
+    let Crdt::List(list) = &receiver.crdt else {
+        unreachable!()
+    };
+    assert_eq!(
+        list.predecessor_id(1).unwrap(),
+        Some(&ElementId::new(&Timestamp::new(13, &writer), 0))
+    );
+}

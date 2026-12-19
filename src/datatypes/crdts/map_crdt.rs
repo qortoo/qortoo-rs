@@ -13,6 +13,7 @@ use crate::{
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::transaction::Transaction,
     types::{operation_context::OperationContext, timestamp::Timestamp},
+    utils::json::JsonBytes,
 };
 
 #[derive(Default, PartialEq, Eq)]
@@ -56,9 +57,9 @@ impl MapCrdt {
     pub(crate) fn shared_live_entries(&self) -> Vec<(Arc<str>, Arc<[u8]>)> {
         let mut entries = Vec::with_capacity(self.live_count);
         entries.extend(
-            self.entries.iter().filter_map(|(key, entry)| {
-                entry.v.as_ref().map(|value| (key.clone(), value.clone()))
-            }),
+            self.entries
+                .iter()
+                .filter_map(|(key, entry)| entry.shared_value().map(|value| (key.clone(), value))),
         );
         entries
     }
@@ -69,7 +70,7 @@ impl MapCrdt {
     }
 
     pub fn shared_value(&self, key: &str) -> Option<Arc<[u8]>> {
-        self.entries.get(key).and_then(|entry| entry.v.clone())
+        self.entries.get(key).and_then(TimedNode::shared_value)
     }
 
     pub(super) fn replace(
@@ -138,7 +139,7 @@ impl MapCrdt {
     fn put(
         &mut self,
         key: Arc<str>,
-        value: Arc<[u8]>,
+        value: JsonBytes,
         ts: &Timestamp,
     ) -> Result<Option<TimedNode>, DatatypeError> {
         self.replace(key, Some(TimedNode::live(ts.clone(), value)))
@@ -175,7 +176,7 @@ impl OperationExecutor for MapCrdt {
             Some(value) => self.put(key.clone(), value.clone(), context.timestamp()),
             None => self.remove(key.clone(), context.timestamp(), None),
         }?;
-        let previous_value = previous.as_ref().and_then(|entry| entry.v.clone());
+        let previous_value = previous.as_ref().and_then(TimedNode::shared_value);
         Ok(LocalOperationOutcome::new(
             ReturnType::Map(previous_value),
             MapRollbackAction {
@@ -191,7 +192,11 @@ impl OperationExecutor for MapCrdt {
     ) -> Result<Option<Self::Rollback>, DatatypeError> {
         let (key, value) = context.map_input()?;
         if let Some(entry) = self.entries.get(key) {
-            if !context.should_apply_lww(&entry.ts, entry.v.as_deref(), value.map(AsRef::as_ref))? {
+            if !context.should_apply_lww(
+                &entry.ts,
+                entry.v.as_deref(),
+                value.map(std::ops::Deref::deref),
+            )? {
                 return Ok(None);
             }
         }

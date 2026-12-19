@@ -8,7 +8,7 @@ mod periodic;
 mod relay;
 #[cfg(all(feature = "snapshot-bitcode", feature = "snapshot-zstd"))]
 mod update_batch;
-use std::{hint::black_box, mem, sync::Arc, time::Instant};
+use std::{hint::black_box, mem, time::Instant};
 
 use super::allocation_tracking::{Allocations, track};
 use crate::{
@@ -233,7 +233,7 @@ fn map_fixture_with(
                 format!("{prefix}live-{index:05}").into(),
                 Some(TimedNode::live(
                     Timestamp::new((2 * index + 1) as u64, writer),
-                    Arc::from(value),
+                    value.as_slice().try_into().unwrap(),
                 )),
             )
             .unwrap();

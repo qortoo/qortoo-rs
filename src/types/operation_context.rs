@@ -5,9 +5,10 @@ use crate::{
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::{Operation, body::OperationBody},
     types::{timestamp::Timestamp, uid::Cuid},
+    utils::json::JsonBytes,
 };
 
-type MapInput<'a> = (&'a Arc<str>, Option<&'a Arc<[u8]>>);
+type MapInput<'a> = (&'a Arc<str>, Option<&'a JsonBytes>);
 
 /// Execution-time view of an operation and its complete precedence metadata.
 ///

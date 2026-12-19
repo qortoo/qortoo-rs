@@ -11,8 +11,7 @@ use super::{
     variable_crdt::VariableCrdt,
 };
 use crate::{
-    DataType, DatatypeError, SnapshotCompression, SnapshotErrorReason, SnapshotLimits,
-    SnapshotWriteOptions,
+    DataType, DatatypeError, SnapshotCompression, SnapshotLimits, SnapshotWriteOptions,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::transaction::Transaction,
     types::operation_context::OperationContext,
@@ -35,10 +34,6 @@ pub enum Crdt {
     Counter(CounterCrdt),
     Variable(VariableCrdt),
     Map(MapCrdt),
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "List has no public builder yet")
-    )]
     List(ListCrdt),
 }
 
@@ -175,7 +170,7 @@ impl Crdt {
             ),
             Self::Variable(variable) => variable.encode_snapshot(options, limits),
             Self::Map(map) => map.encode_snapshot(options, limits),
-            Self::List(_) => Err(SnapshotErrorReason::Unsupported),
+            Self::List(list) => list.encode_snapshot(options, limits),
         }
         .map_err(DatatypeError::SnapshotEncode)
     }
@@ -195,7 +190,7 @@ impl Crdt {
                 VariableCrdt::decode_snapshot(serialized, limits, head).map(Self::Variable)
             }
             Self::Map(_) => MapCrdt::decode_snapshot(serialized, limits, head).map(Self::Map),
-            Self::List(_) => Err(SnapshotErrorReason::Unsupported),
+            Self::List(_) => ListCrdt::decode_snapshot(serialized, limits, head).map(Self::List),
         }
         .map_err(DatatypeError::SnapshotDecode)?;
         *self = candidate;

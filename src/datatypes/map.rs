@@ -13,7 +13,7 @@ use crate::{
     },
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::Operation,
-    utils::json::{decode_json_value, encode_json_value, validate_json_str},
+    utils::json::{JsonBytes, decode_json_value, encode_json_value},
 };
 
 /// A conflict-free datatype that stores JSON values by key.
@@ -80,8 +80,8 @@ impl Map {
         value: &T,
     ) -> Result<Option<Value>, DatatypeError> {
         let encoded = encode_json_value(value)?;
-        validate_json_str(&encoded)?;
-        self.write_with_previous_value(key, Operation::new_map_put(key.into(), encoded.into()))
+        let encoded = JsonBytes::try_from(encoded.as_ref())?;
+        self.write_with_previous_value(key, Operation::new_map_put(key.into(), encoded))
     }}
 
     datatype_instrument! {
@@ -96,7 +96,7 @@ impl Map {
     /// changing the entry. Also returns an error if the write is rejected or
     /// cannot commit locally.
     pub fn put_raw(&self, key: &str, json: &[u8]) -> Result<Option<Box<[u8]>>, DatatypeError> {
-        let encoded = validate_json_str(json)?.as_bytes().into();
+        let encoded = JsonBytes::try_from(json)?;
         self.write_raw(Operation::new_map_put(key.into(), encoded))
     }}
 

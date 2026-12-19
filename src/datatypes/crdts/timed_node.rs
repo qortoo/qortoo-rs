@@ -7,6 +7,7 @@ use crate::{
     DatatypeError,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     types::timestamp::Timestamp,
+    utils::json::JsonBytes,
 };
 
 /// Logical metadata cost, including the reservation for GC approval.
@@ -15,14 +16,14 @@ const LOGICAL_OVERHEAD_BYTES: u64 = 42;
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct TimedNode {
     pub(super) ts: Timestamp,
-    pub(super) v: Option<Arc<[u8]>>,
+    pub(super) v: Option<JsonBytes>,
     // Verified deletion sequence. Map tracks the winning deletion, while
     // List retains the highest accepted sequence for a permanently deleted ID.
     pub(super) tombstone_sseq: Option<u64>,
 }
 
 impl TimedNode {
-    pub(super) fn live(ts: Timestamp, value: Arc<[u8]>) -> Self {
+    pub(super) fn live(ts: Timestamp, value: JsonBytes) -> Self {
         Self {
             ts,
             v: Some(value),
@@ -36,6 +37,10 @@ impl TimedNode {
             v: None,
             tombstone_sseq: sseq,
         }
+    }
+
+    pub(super) fn shared_value(&self) -> Option<Arc<[u8]>> {
+        self.v.as_ref().map(|v| v.as_shared().clone())
     }
 
     pub(super) fn value_len(&self) -> usize {

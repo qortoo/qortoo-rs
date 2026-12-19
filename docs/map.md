@@ -56,10 +56,7 @@ require ascending key order.
   preserved byte-for-byte. JSON `null` is a live value, distinct from deletion and absence.
 - A newer timestamp wins per key. An older operation is a successful no-op. Equal timestamps
   are accepted only for identical raw bytes and entry state; conflicting payloads are errors.
-- The public Map write API validates Put values. The in-process backend trusts
-  those values. A network backend must validate Put values from clients before
-  applying them. Clients trust Put values received during synchronization.
-  Snapshot decoding validates JSON.
+- The public Map write API validates each Put before taking the write lock. The operation and the live entry share the same immutable `JsonBytes`. A network backend must validate incoming JSON when constructing a Put. Snapshot readers also validate incoming JSON before installing the state.
 - Local Put always records a write. Local Remove on an absent or tombstoned key records
   nothing, consumes no operation ID, and retains any existing tombstone. Remote Remove
   creates or advances a tombstone even for a missing key.

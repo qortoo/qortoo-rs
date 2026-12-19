@@ -582,7 +582,10 @@ fn can_configure_server_collection_checks_independently(
     );
 
     let value: Arc<[u8]> = serde_json::to_vec(&"x".repeat(10_000)).unwrap().into();
-    request.transactions = tx_with(Operation::new_map_put("forbidden".into(), value.clone()));
+    request.transactions = tx_with(Operation::new_map_put(
+        "forbidden".into(),
+        value.clone().try_into().unwrap(),
+    ));
     let response = backend.push_pull(&request).unwrap();
     if let Some(detail) = expected_policy_error {
         assert!(matches!(
@@ -596,7 +599,10 @@ fn can_configure_server_collection_checks_independently(
     }
 
     // A valid key isolates the merged size check at the same client sequence.
-    request.transactions = tx_with(Operation::new_map_put("allowed".into(), value));
+    request.transactions = tx_with(Operation::new_map_put(
+        "allowed".into(),
+        value.try_into().unwrap(),
+    ));
     let response = backend.push_pull(&request).unwrap();
     if validate_state_size {
         assert!(matches!(

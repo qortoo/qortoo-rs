@@ -404,7 +404,10 @@ mod tests_wired {
             .core
             .mutable
             .write()
-            .execute_local_operation(Operation::new_map_put("k".into(), b"1".as_slice().into()))
+            .execute_local_operation(Operation::new_map_put(
+                "k".into(),
+                b"1".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         let (ready, received) = mpsc::channel();
         interceptor.set_after_pull(move |pull| {

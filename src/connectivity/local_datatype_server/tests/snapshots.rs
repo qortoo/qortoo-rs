@@ -268,7 +268,7 @@ fn can_apply_snapshot_policy_for_each_available_writer_and_datatype() {
                     DataType::Counter => Operation::new_counter_increase(7),
                     DataType::Variable => Operation::new_variable_set(b"[7]".as_slice().into()),
                     DataType::Map => {
-                        Operation::new_map_put("key".into(), b"null".as_slice().into())
+                        Operation::new_map_put("key".into(), b"null".as_slice().try_into().unwrap())
                     }
                 };
                 create.transactions = vec![transaction(&create.cuid, 1, operation)];

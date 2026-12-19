@@ -538,7 +538,7 @@ mod tests_push_handlers {
             &Cuid::new(),
             3,
             2,
-            Operation::new_map_put("k".into(), b"1".as_slice().into()),
+            Operation::new_map_put("k".into(), b"1".as_slice().try_into().unwrap()),
         ));
         assert_eq!(
             apply_pull(&last, &mut mutable, 0).unwrap(),
@@ -574,7 +574,7 @@ mod tests_push_handlers {
                 ))
                 .unwrap();
         }
-        let put = || Operation::new_map_put("zz".into(), b"1".as_slice().into());
+        let put = || Operation::new_map_put("zz".into(), b"1".as_slice().try_into().unwrap());
         mutable.execute_local_operation(put()).unwrap();
         mutable.end_transaction(None, true).unwrap();
         let mut server = Crdt::Map(mutable.crdt.as_map().unwrap().clone());
@@ -684,7 +684,10 @@ mod tests_push_handlers {
             Default::default(),
         );
         mutable
-            .execute_local_operation(Operation::new_map_put("own".into(), b"1".as_slice().into()))
+            .execute_local_operation(Operation::new_map_put(
+                "own".into(),
+                b"1".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         mutable
             .execute_local_operation(Operation::new_map_remove("own".into()))
@@ -754,7 +757,10 @@ mod tests_push_handlers {
         apply_pull(&pack, &mut mutable, 0).unwrap();
         assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("old"), None);
         mutable
-            .execute_local_operation(Operation::new_map_put("new".into(), b"1".as_slice().into()))
+            .execute_local_operation(Operation::new_map_put(
+                "new".into(),
+                b"1".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         assert_eq!(mutable.op_id.lamport, 100);
     }
@@ -767,10 +773,16 @@ mod tests_push_handlers {
             Default::default(),
         );
         mutable
-            .execute_local_operation(Operation::new_map_put("k".into(), b"1".as_slice().into()))
+            .execute_local_operation(Operation::new_map_put(
+                "k".into(),
+                b"1".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         mutable
-            .execute_local_operation(Operation::new_map_put("own".into(), b"1".as_slice().into()))
+            .execute_local_operation(Operation::new_map_put(
+                "own".into(),
+                b"1".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         mutable
             .execute_local_operation(Operation::new_map_remove("own".into()))
@@ -789,7 +801,7 @@ mod tests_push_handlers {
             &writer,
             3,
             2,
-            Operation::new_map_put("k".into(), b"2".as_slice().into()),
+            Operation::new_map_put("k".into(), b"2".as_slice().try_into().unwrap()),
         ));
         assert!(apply_pull(&pack, &mut mutable, 1).is_err());
         let map = mutable.crdt.as_map().unwrap();
@@ -835,7 +847,7 @@ mod tests_push_handlers {
                 &writer,
                 4,
                 4,
-                Operation::new_map_put("live".into(), b"1".as_slice().into()),
+                Operation::new_map_put("live".into(), b"1".as_slice().try_into().unwrap()),
             ),
             remote_tx(&writer, 5, 5, Operation::new_map_remove("gone".into())),
         ];

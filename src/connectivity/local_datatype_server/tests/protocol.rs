@@ -178,7 +178,10 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
         DataType::Counter => Operation::new_counter_increase(value),
         DataType::Variable => Operation::new_variable_set(value.to_string().as_bytes().into()),
         DataType::Map if value == 10 => Operation::new_map_remove("key".into()),
-        DataType::Map => Operation::new_map_put("key".into(), value.to_string().as_bytes().into()),
+        DataType::Map => Operation::new_map_put(
+            "key".into(),
+            value.to_string().as_bytes().try_into().unwrap(),
+        ),
     };
     let mut pushed = PushPullPack::new(&attr, DatatypeState::Creating);
     // Start Map with an approved tombstone that both new transactions overwrite.
@@ -1154,7 +1157,7 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
     let mut server = test_server(&attr);
     let put = |key: &str, bytes: usize| {
         let value = format!("\"{}\"", "x".repeat(bytes));
-        Operation::new_map_put(key.into(), value.as_bytes().into())
+        Operation::new_map_put(key.into(), value.as_bytes().try_into().unwrap())
     };
     let mut pushed = PushPullPack::new(&attr, DatatypeState::Creating);
     pushed.transactions = vec![

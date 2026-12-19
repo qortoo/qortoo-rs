@@ -121,6 +121,10 @@ impl ListArena {
         self.slots.reserve(count.saturating_sub(self.free.len()));
     }
 
+    pub(super) fn append(&mut self, id: ElementId, node: TimedNode) {
+        self.insert_after_slot(self.tail, id, node);
+    }
+
     pub(super) fn insert_after_slot(
         &mut self,
         prev: Option<SlotId>,

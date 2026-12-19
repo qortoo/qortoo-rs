@@ -488,7 +488,8 @@ fn can_disable_a_map_after_a_partially_applied_remote_transaction() {
         };
         let mut transaction_with_error = (**transaction).clone();
         // The same writer and Lamport time cannot both remove and recreate the key.
-        let mut conflicting = Operation::new_map_put("removed".into(), b"2".as_slice().into());
+        let mut conflicting =
+            Operation::new_map_put("removed".into(), b"2".as_slice().try_into().unwrap());
         conflicting.set_lamport(transaction.operations[0].lamport);
         transaction_with_error.push_operation(conflicting);
         *transaction = Arc::new(transaction_with_error);

@@ -1,27 +1,23 @@
 use super::{
-    SnapshotCodec, SnapshotHead, WINDOW_LOG,
-    wire::{decode_frame, decode_payload, encode_payload},
+    SnapshotCodec, SnapshotHead, SnapshotResult,
+    payload::{decode_payload, encode_payload},
 };
-use crate::{
-    SnapshotCodecKind, SnapshotErrorReason, SnapshotLimits,
-    datatypes::crdts::counter_crdt::CounterCrdt,
-};
+use crate::{SnapshotCodecKind, datatypes::crdts::counter_crdt::CounterCrdt};
 
 impl SnapshotCodec for CounterCrdt {
     const KIND: u8 = 1;
 
-    fn encode_raw(&self, codec: SnapshotCodecKind) -> Result<Vec<u8>, SnapshotErrorReason> {
+    fn encode_raw(&self, codec: SnapshotCodecKind) -> SnapshotResult<Vec<u8>> {
         let dto = SnapshotCounter { value: self.value };
         encode_payload!(codec, &dto)
     }
 
-    fn decode_snapshot(
-        bytes: &[u8],
-        limits: SnapshotLimits,
+    fn decode_raw(
+        codec: SnapshotCodecKind,
+        raw: &[u8],
         _head: Option<SnapshotHead>,
-    ) -> Result<Self, SnapshotErrorReason> {
-        let (codec, raw) = decode_frame(bytes, Self::KIND, limits, WINDOW_LOG)?;
-        let dto: SnapshotCounter = decode_payload!(codec, raw.as_ref())?;
+    ) -> SnapshotResult<Self> {
+        let dto: SnapshotCounter = decode_payload!(codec, raw)?;
         Ok(CounterCrdt { value: dto.value })
     }
 }

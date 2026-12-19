@@ -6,13 +6,13 @@ use std::{
 use derive_more::Display;
 
 use super::{OperationBody, OperationBodyProperties};
-use crate::operations::Operation;
+use crate::{operations::Operation, utils::json::JsonBytes};
 
 #[derive(Clone, Display, PartialEq, Eq)]
 #[display("(key_size:{}, value_size:{})", key.len(), value.len())]
 pub struct MapPutBody {
     pub key: Arc<str>,
-    pub value: Arc<[u8]>,
+    pub(crate) value: JsonBytes,
 }
 
 #[derive(Clone, Display, PartialEq, Eq)]
@@ -59,7 +59,7 @@ impl OperationBodyProperties for MapRemoveBody {
 }
 
 impl Operation {
-    pub fn new_map_put(key: Arc<str>, value: Arc<[u8]>) -> Self {
+    pub(crate) fn new_map_put(key: Arc<str>, value: JsonBytes) -> Self {
         Self::new(OperationBody::MapPut(MapPutBody { key, value }))
     }
 
@@ -77,7 +77,7 @@ mod tests {
         let key = "한글-secret-key";
         let value = br#""secret-value""#;
         let operations = [
-            Operation::new_map_put(key.into(), value.as_slice().into()),
+            Operation::new_map_put(key.into(), value.as_slice().try_into().unwrap()),
             Operation::new_map_remove(key.into()),
         ];
         assert_eq!(operations[0].body.size(), (key.len() + value.len()) as u64);

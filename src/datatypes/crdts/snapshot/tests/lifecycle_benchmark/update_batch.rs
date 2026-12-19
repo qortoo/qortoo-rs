@@ -46,7 +46,7 @@ pub(super) fn build_batch(
         if seed.is_none() {
             value[1..129].fill(fill);
         }
-        value.into()
+        value.as_slice().try_into().unwrap()
     };
     std::array::from_fn(|group| {
         let mut tx = Transaction::new(&writer, (batch_index * 3 + group + 1) as u64);
@@ -59,7 +59,9 @@ pub(super) fn build_batch(
                     format!("{remove_prefix}-{:05}", remove_start + index).into(),
                 ),
                 _ => Operation::new_map_put(
-                    format!("{insert_prefix}-{:05}", insert_start + index).into(),
+                    format!("{insert_prefix}-{:05}", insert_start + index)
+                        .try_into()
+                        .unwrap(),
                     value(),
                 ),
             };

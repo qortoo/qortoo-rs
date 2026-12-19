@@ -48,7 +48,7 @@ impl OperationBodyProperties for ListInsertBody {
             + self
                 .values
                 .iter()
-                .map(|value| value.as_shared().len() as u64)
+                .map(|value| value.len() as u64)
                 .sum::<u64>()
     }
 
@@ -61,7 +61,7 @@ impl OperationBodyProperties for ListUpdateBody {
     fn size(&self) -> u64 {
         self.entries
             .iter()
-            .map(|(_, value)| ElementId::SIZE + value.as_shared().len() as u64)
+            .map(|(_, value)| ElementId::SIZE + value.len() as u64)
             .sum()
     }
 

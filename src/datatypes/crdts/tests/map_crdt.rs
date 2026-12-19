@@ -17,7 +17,7 @@ use crate::{
 
 fn operation(key: &str, value: Option<&[u8]>, lamport: u64) -> Operation {
     let mut op = match value {
-        Some(value) => Operation::new_map_put(key.into(), value.into()),
+        Some(value) => Operation::new_map_put(key.into(), value.try_into().unwrap()),
         None => Operation::new_map_remove(key.into()),
     };
     op.set_lamport(lamport);
@@ -293,23 +293,19 @@ fn can_reject_ties_with_different_raw_bytes_or_operation_kinds() {
 }
 
 #[test]
-fn can_apply_payload_bytes_without_validating_json() {
+fn can_preserve_validated_json_bytes_for_local_and_remote_puts() {
     let mut map = MapCrdt::default();
-    local(&mut map, "key", Some(b"opaque-local"), 1);
-    assert_eq!(
-        map.shared_value("key").as_deref(),
-        Some(b"opaque-local".as_slice())
-    );
+    let first = b" 1.00 ".as_slice();
+    let second = br#"{ "b": 1e400, "a": null }"#.as_slice();
+    local(&mut map, "key", Some(first), 1);
+    assert_eq!(map.shared_value("key").as_deref(), Some(first));
     remote(
         &mut map,
-        &operation("key", Some(b"opaque-remote"), 2),
+        &operation("key", Some(second), 2),
         "0000000000000001",
     )
     .unwrap();
-    assert_eq!(
-        map.shared_value("key").as_deref(),
-        Some(b"opaque-remote".as_slice())
-    );
+    assert_eq!(map.shared_value("key").as_deref(), Some(second));
 }
 
 #[test]
@@ -487,7 +483,7 @@ fn can_share_map_operation_keys_and_values_with_new_entries() {
     let cuid = Cuid::new();
     let key: Arc<str> = "live".into();
     let value: Arc<[u8]> = b"null".as_slice().into();
-    let mut put = Operation::new_map_put(key.clone(), value.clone());
+    let mut put = Operation::new_map_put(key.clone(), value.clone().try_into().unwrap());
     put.set_lamport(1);
     let cloned_put = put.clone();
     let context = OperationContext::try_new(&cloned_put, &cuid, Some(1)).unwrap();
@@ -495,7 +491,7 @@ fn can_share_map_operation_keys_and_values_with_new_entries() {
 
     let (stored_key, entry) = map.entries.get_key_value("live").unwrap();
     assert!(Arc::ptr_eq(&key, stored_key));
-    assert!(Arc::ptr_eq(&value, entry.v.as_ref().unwrap()));
+    assert!(Arc::ptr_eq(&value, entry.v.as_ref().unwrap().as_shared()));
 
     let deleted_key: Arc<str> = "deleted".into();
     let mut remove = Operation::new_map_remove(deleted_key.clone());
@@ -520,7 +516,7 @@ fn can_reject_state_size_overflow_without_changing_the_map() {
     let error = map
         .put(
             "key".into(),
-            b"null".as_slice().into(),
+            b"null".as_slice().try_into().unwrap(),
             &Timestamp::initial(),
         )
         .unwrap_err();

@@ -336,7 +336,7 @@ mod tests_mutable_datatype {
         mutable
             .execute_local_operation(Operation::new_map_put(
                 "key".into(),
-                b"null".as_slice().into(),
+                b"null".as_slice().try_into().unwrap(),
             ))
             .unwrap();
         let pending = mutable.tx_record.pending.clone();
@@ -381,7 +381,10 @@ mod tests_mutable_datatype {
             Default::default(),
         );
         mutable
-            .execute_local_operation(Operation::new_map_put("key".into(), b"1".as_slice().into()))
+            .execute_local_operation(Operation::new_map_put(
+                "key".into(),
+                b"1".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         let snapshot = mutable
             .crdt
@@ -422,23 +425,17 @@ mod tests_mutable_datatype {
         for (lamport, mut op, accepted) in [
             (
                 10,
-                Operation::new_map_put("key".into(), b"1".as_slice().into()),
+                Operation::new_map_put("key".into(), b"1".as_slice().try_into().unwrap()),
                 true,
             ),
             (
                 5,
-                Operation::new_map_put("key".into(), b"2".as_slice().into()),
-                true,
-            ),
-            // The backend validates JSON. A stale Put needs only the LWW check here.
-            (
-                4,
-                Operation::new_map_put("key".into(), b"{".as_slice().into()),
+                Operation::new_map_put("key".into(), b"2".as_slice().try_into().unwrap()),
                 true,
             ),
             (
                 10,
-                Operation::new_map_put("key".into(), b"3".as_slice().into()),
+                Operation::new_map_put("key".into(), b"3".as_slice().try_into().unwrap()),
                 false,
             ),
             (20, Operation::new_counter_increase(1), false),
