@@ -6,7 +6,13 @@ use std::sync::Arc;
 use derive_more::{Debug, Display};
 
 use super::{OperationBody, OperationBodyProperties};
-use crate::{operations::Operation, types::element_id::ElementId};
+use crate::{
+    DatatypeError,
+    errors::{datatypes::InternalReason, messages::datatype as msg},
+    operations::Operation,
+    types::element_id::ElementId,
+    utils::json::JsonBytes,
+};
 
 #[derive(Debug, Display, PartialEq, Eq)]
 #[debug("ListInsertBody{}", self)]
@@ -14,14 +20,14 @@ use crate::{operations::Operation, types::element_id::ElementId};
 pub struct ListInsertBody {
     /// ID immediately before the insertion position on the originating replica, or None at the head.
     pub(crate) predecessor_id: Option<ElementId>,
-    pub(crate) values: Vec<Arc<[u8]>>,
+    pub(crate) values: Vec<JsonBytes>,
 }
 
 #[derive(Debug, Display, PartialEq, Eq)]
 #[debug("ListUpdateBody{}", self)]
 #[display("(count:{})", entries.len())]
 pub struct ListUpdateBody {
-    pub(crate) entries: Vec<(ElementId, Arc<[u8]>)>,
+    pub(crate) entries: Vec<(ElementId, JsonBytes)>,
 }
 
 #[derive(Debug, Display, PartialEq, Eq)]
@@ -42,7 +48,7 @@ impl OperationBodyProperties for ListInsertBody {
             + self
                 .values
                 .iter()
-                .map(|value| value.len() as u64)
+                .map(|value| value.as_shared().len() as u64)
                 .sum::<u64>()
     }
 
@@ -55,7 +61,7 @@ impl OperationBodyProperties for ListUpdateBody {
     fn size(&self) -> u64 {
         self.entries
             .iter()
-            .map(|(_, value)| ElementId::SIZE + value.len() as u64)
+            .map(|(_, value)| ElementId::SIZE + value.as_shared().len() as u64)
             .sum()
     }
 
@@ -79,9 +85,16 @@ impl OperationBodyProperties for ListRemoveBody {
     expect(dead_code, reason = "List writes are not wired to the SDK yet")
 )]
 impl Operation {
+    /// Reject malformed incoming values before assembling a List operation.
+    pub(crate) fn decode_list_value(bytes: Arc<[u8]>) -> Result<JsonBytes, DatatypeError> {
+        JsonBytes::try_from(bytes).map_err(|_| {
+            InternalReason::ExecuteOperation(msg::INVALID_OPERATION_JSON.into()).into_error()
+        })
+    }
+
     pub(crate) fn new_list_insert(
         predecessor_id: Option<ElementId>,
-        values: Vec<Arc<[u8]>>,
+        values: Vec<JsonBytes>,
     ) -> Self {
         Self::new(OperationBody::ListInsert(Arc::new(ListInsertBody {
             predecessor_id,
@@ -89,7 +102,7 @@ impl Operation {
         })))
     }
 
-    pub(crate) fn new_list_update(entries: Vec<(ElementId, Arc<[u8]>)>) -> Self {
+    pub(crate) fn new_list_update(entries: Vec<(ElementId, JsonBytes)>) -> Self {
         Self::new(OperationBody::ListUpdate(Arc::new(ListUpdateBody {
             entries,
         })))
@@ -111,12 +124,29 @@ mod tests {
     };
 
     #[test]
+    fn can_reject_invalid_list_values_before_building_an_operation() {
+        for bytes in [b"{".as_slice(), b"1 2", b"\"\xff\""] {
+            assert!(matches!(
+                JsonBytes::try_from(Arc::from(bytes)),
+                Err(DatatypeError::ValueConversion(_))
+            ));
+            let Err(error) = Operation::decode_list_value(Arc::from(bytes)) else {
+                panic!("accepted invalid operation JSON")
+            };
+            assert_eq!(
+                error.to_string(),
+                "[E202] internal error: execute operation: invalid JSON in operation"
+            );
+        }
+    }
+
+    #[test]
     fn can_measure_list_payloads_and_log_only_counts() {
         let ts = Timestamp::new(5, &Cuid::new());
         let a = ElementId::new(&ts, 0);
         let b = ElementId::new(&ts, 1);
-        let x: Arc<[u8]> = Arc::from(b"null".as_slice());
-        let y: Arc<[u8]> = Arc::from(b"123".as_slice());
+        let x = JsonBytes::try_from(Arc::from(b"null".as_slice())).unwrap();
+        let y = JsonBytes::try_from(Arc::from(b"123".as_slice())).unwrap();
         let head = Operation::new_list_insert(None, vec![x.clone()]);
         let insert = Operation::new_list_insert(Some(a.clone()), vec![x.clone(), y.clone()]);
         let update = Operation::new_list_update(vec![(a.clone(), x), (b.clone(), y)]);
@@ -139,7 +169,9 @@ mod tests {
         let cuid = Cuid::new();
         let ts = Timestamp::new(5, &cuid);
         let id = |i| ElementId::new(&ts, i);
-        let json: Arc<[u8]> = Arc::from(b"null".as_slice());
+        let raw: Arc<[u8]> = Arc::from(b" 1.00 ".as_slice());
+        let json = Operation::decode_list_value(Arc::clone(&raw)).unwrap();
+        assert!(Arc::ptr_eq(&raw, json.as_shared()));
         let values = vec![json.clone(); 1024];
         let entries: Vec<_> = (0..1024).map(|i| (id(i), json.clone())).collect();
         let targets: Vec<_> = (0..1024).map(id).collect();
@@ -148,12 +180,12 @@ mod tests {
         tx.push_operation(Operation::new_list_insert(Some(id(0)), values));
         tx.push_operation(Operation::new_list_update(entries));
         tx.push_operation(Operation::new_list_remove(targets));
-        let refs = Arc::strong_count(&json);
+        let refs = Arc::strong_count(json.as_shared());
         let mut accepted = tx.clone();
         accepted.sseq = 7;
         assert_eq!(tx.sseq, 0);
         assert_eq!(accepted.operations.len(), 3);
-        assert_eq!(Arc::strong_count(&json), refs);
+        assert_eq!(Arc::strong_count(json.as_shared()), refs);
         for (original, copy) in tx.iter().zip(accepted.iter()) {
             match (&original.body, &copy.body) {
                 (OperationBody::ListInsert(a), OperationBody::ListInsert(b)) => {
@@ -177,6 +209,9 @@ mod tests {
             panic!()
         };
         assert_eq!(body.entries[1023].0, id(1023));
-        assert!(Arc::ptr_eq(&body.entries[1023].1, &json));
+        assert!(Arc::ptr_eq(
+            body.entries[1023].1.as_shared(),
+            json.as_shared()
+        ));
     }
 }

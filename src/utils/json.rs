@@ -10,7 +10,7 @@
 //! Helpers report [`DatatypeError::ValueConversion`]. Public datatype APIs return it
 //! directly; snapshot readers map it to their invalid-payload error.
 
-use std::fmt::Display;
+use std::{fmt::Display, sync::Arc};
 
 use serde::{
     Serialize,
@@ -18,6 +18,25 @@ use serde::{
 };
 
 use crate::errors::{datatypes::DatatypeError, messages::value as msg};
+
+/// Exactly one UTF-8 JSON value. Prepare values before taking the datatype write lock.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct JsonBytes(Arc<[u8]>);
+
+impl TryFrom<Arc<[u8]>> for JsonBytes {
+    type Error = DatatypeError;
+
+    fn try_from(bytes: Arc<[u8]>) -> Result<Self, Self::Error> {
+        validate_json_str(&bytes)?;
+        Ok(Self(bytes))
+    }
+}
+
+impl JsonBytes {
+    pub(crate) fn as_shared(&self) -> &Arc<[u8]> {
+        &self.0
+    }
+}
 
 /// Encodes a user value into compact JSON bytes.
 pub(crate) fn encode_json_value<T: Serialize + ?Sized>(

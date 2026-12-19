@@ -515,7 +515,7 @@ fn can_write_snapshots_with_collection_options() {
         assert_eq!(
             body.data,
             Crdt::new(DataType::Variable)
-                .serialize(options, SnapshotLimits::UNLIMITED)
+                .encode_snapshot(options, SnapshotLimits::UNLIMITED)
                 .unwrap()
         );
     }

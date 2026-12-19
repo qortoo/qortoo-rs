@@ -7,7 +7,7 @@ use crate::{
     DatatypeError,
     datatypes::{
         common::ReturnType,
-        crdts::{LocalOperationOutcome, RollbackAction},
+        crdts::{LocalOperationOutcome, OperationExecutor},
     },
     errors::{datatypes::InternalReason, messages::datatype as datatype_msg},
     types::{operation_context::OperationContext, timestamp::Timestamp},
@@ -30,7 +30,7 @@ pub(crate) enum VariableRollbackAction {
 #[derive(PartialEq, Eq)]
 pub struct VariableCrdt {
     value: Arc<[u8]>,
-    timestamp: Timestamp,
+    ts: Timestamp,
 }
 
 impl Default for VariableCrdt {
@@ -40,18 +40,16 @@ impl Default for VariableCrdt {
 }
 
 impl VariableCrdt {
-    pub(super) fn new(value: &[u8], timestamp: &Timestamp) -> Self {
+    pub(super) fn new(value: &[u8], ts: &Timestamp) -> Self {
         Self {
             value: value.into(),
-            timestamp: timestamp.clone(),
+            ts: ts.clone(),
         }
     }
 
     pub(super) fn validate_state(&self) -> Option<&str> {
         let value = validate_json_str(self.value()).ok()?;
-        if self.timestamp.lamport() > 0
-            || (self.timestamp.is_initial() && self.value() == INITIAL_VALUE)
-        {
+        if self.ts.lamport() > 0 || (self.ts.is_initial() && self.value() == INITIAL_VALUE) {
             return Some(value);
         }
         None
@@ -68,7 +66,7 @@ impl VariableCrdt {
     }
 
     pub(crate) fn timestamp(&self) -> &Timestamp {
-        &self.timestamp
+        &self.ts
     }
 
     pub(super) fn apply_set(
@@ -83,16 +81,20 @@ impl VariableCrdt {
             self,
             Self {
                 value: Arc::clone(value),
-                timestamp: context.timestamp().clone(),
+                ts: context.timestamp().clone(),
             },
         );
         Ok(VariableSetOutcome::Applied { previous })
     }
+}
 
-    pub(crate) fn execute_local_operation(
+impl OperationExecutor for VariableCrdt {
+    type Rollback = VariableRollbackAction;
+
+    fn apply_local(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<LocalOperationOutcome, DatatypeError> {
+    ) -> Result<LocalOperationOutcome<Self::Rollback>, DatatypeError> {
         let VariableSetOutcome::Applied { previous } = self.apply_set(context)? else {
             return Err(InternalReason::ExecuteOperation(
                 datatype_msg::LOCAL_TIMESTAMP_NOT_ADVANCED.to_owned(),
@@ -103,29 +105,24 @@ impl VariableCrdt {
 
         Ok(LocalOperationOutcome::new(
             ReturnType::Variable(previous_value),
-            RollbackAction::Variable(VariableRollbackAction::Restore { previous }),
+            VariableRollbackAction::Restore { previous },
         ))
     }
 
-    pub(crate) fn execute_remote_operation(
+    fn apply_remote(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<Option<RollbackAction>, DatatypeError> {
+    ) -> Result<Option<Self::Rollback>, DatatypeError> {
         let action = match self.apply_set(context)? {
             VariableSetOutcome::Applied { previous } => {
-                Some(RollbackAction::Variable(VariableRollbackAction::Restore {
-                    previous,
-                }))
+                Some(VariableRollbackAction::Restore { previous })
             }
             VariableSetOutcome::Unchanged => None,
         };
         Ok(action)
     }
 
-    pub(crate) fn apply_rollback_action(
-        &mut self,
-        action: VariableRollbackAction,
-    ) -> Result<(), DatatypeError> {
+    fn apply_rollback(&mut self, action: Self::Rollback) -> Result<(), DatatypeError> {
         match action {
             VariableRollbackAction::Restore { previous } => {
                 *self = previous;
@@ -139,7 +136,7 @@ impl Debug for VariableCrdt {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VariableCrdt")
             .field("value_size", &self.value.len())
-            .field("timestamp", &self.timestamp)
+            .field("timestamp", &self.ts)
             .finish()
     }
 }

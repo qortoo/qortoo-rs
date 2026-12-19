@@ -5,8 +5,9 @@ use tracing::instrument;
 use crate::{
     DatatypeError, DatatypeHandler, DatatypeState, ServerRejectReason,
     datatypes::{
+        Crdt, GarbageCollect, OperationExecutor,
         common::{Attribute, ReturnType},
-        crdts::{Crdt, GarbageCollect, LocalOperationOutcome, SnapshotHead},
+        crdts::{LocalOperationOutcome, SnapshotHead},
         effects::{DatatypeEffect, DatatypeEffectBatch},
         handler::HandlersManager,
         push_buffer::{MemoryPushBuffer, PushBuffer},
@@ -117,7 +118,7 @@ impl MutableDatatype {
         if tx.sseq != checkpoint.sseq || !tx.cuid.is_nil() || tx.cseq != 0 {
             return Err(invalid());
         }
-        self.crdt.deserialize(
+        self.crdt.restore_snapshot(
             &body.data,
             self.attr.client_common.snapshot_decode_limits,
             Some(SnapshotHead {
@@ -137,7 +138,7 @@ impl MutableDatatype {
             let rollback_actions = self.tx_record.take_rollback_actions();
             debug_assert_eq!(tx.operations.len(), rollback_actions.len());
             for action in rollback_actions.into_iter().rev() {
-                if let Err(e) = self.crdt.apply_rollback_action(action) {
+                if let Err(e) = self.crdt.apply_rollback(action) {
                     with_err_out!(e);
                 }
             }
@@ -151,7 +152,7 @@ impl MutableDatatype {
     /// Returns `Ok(true)` when a committed transaction was enqueued into the push buffer,
     /// `Ok(false)` when rolled back or when no operation was recorded.
     /// Policy and enqueue failures retain `pending` so that
-    /// `RecoveryAction::RollbackTransaction` can undo the transaction.
+    /// `RecoveryAction::RollbackTransaction` can roll back the transaction.
     pub fn end_transaction(
         &mut self,
         tag: Option<String>,
@@ -184,7 +185,7 @@ impl MutableDatatype {
                 if let Err(err) = self.push_buffer.enqueue(tx.clone()) {
                     // The clone passed to enqueue is dropped on failure, so this Arc is unique
                     // again. Restore the wire transaction while retaining its rollback actions
-                    // so RecoveryAction::RollbackTransaction can undo the local changes.
+                    // so RecoveryAction::RollbackTransaction can roll back the local changes.
                     self.tx_record.pending = Arc::try_unwrap(tx).ok();
                     return Err(err);
                 }
@@ -218,7 +219,7 @@ impl MutableDatatype {
 
     pub fn execute_remote_transaction(&mut self, tx: &Transaction) -> Result<(), DatatypeError> {
         self.crdt
-            .execute_remote_transaction(tx, &mut self.op_id.lamport)
+            .apply_remote_transaction(tx, &mut self.op_id.lamport)
     }
 
     #[instrument(skip_all)]
@@ -234,7 +235,7 @@ impl MutableDatatype {
         op.set_lamport(self.op_id.lamport + 1);
         let outcome = {
             let context = OperationContext::try_new(&op, &self.op_id.cuid, None)?;
-            self.crdt.execute_local_operation(&context)?
+            self.crdt.apply_local(&context)?
         };
         let (return_value, rollback_action) = match outcome {
             LocalOperationOutcome::Applied {
@@ -355,7 +356,7 @@ mod tests_mutable_datatype {
         mutable.end_transaction(None, true).unwrap();
         let tombstone = mutable
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         let id = mutable.op_id.clone();
         mutable
@@ -365,7 +366,7 @@ mod tests_mutable_datatype {
         assert_eq!(
             mutable
                 .crdt
-                .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                 .unwrap(),
             tombstone
         );
@@ -384,7 +385,7 @@ mod tests_mutable_datatype {
             .unwrap();
         let snapshot = mutable
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         let pending = mutable.tx_record.pending.clone();
         let id = mutable.op_id.clone();
@@ -396,7 +397,7 @@ mod tests_mutable_datatype {
         assert_eq!(
             mutable
                 .crdt
-                .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                 .unwrap(),
             snapshot
         );

@@ -146,7 +146,7 @@ impl SyncedState {
                 owned_tx.sseq = sseq;
                 let before = self.config.state_size_before(batch.crdt());
                 batch
-                    .execute_remote_transaction(&owned_tx, &mut lamport)
+                    .apply_transaction(&owned_tx, &mut lamport)
                     .map_err(|e| PushPullError::ProtocolViolation(e.to_string()))?;
                 self.config.validate_state_change(before, batch.crdt())?;
                 transactions.push(Arc::new(owned_tx));
@@ -204,7 +204,7 @@ impl SyncedState {
             .min(self.config.info.max_snapshot_bytes);
         let bytes = self
             .crdt
-            .serialize(self.config.options.snapshot_write_options, limits)
+            .encode_snapshot(self.config.options.snapshot_write_options, limits)
             .map_err(|error| match error {
                 DatatypeError::SnapshotEncode(SnapshotErrorReason::LimitExceeded) => {
                     PushPullError::SnapshotUnavailable(msg::SNAPSHOT_SIZE_LIMIT.into())

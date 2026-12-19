@@ -433,7 +433,7 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
         [1, 2, 3, 4]
     );
     for tx in history {
-        replay.execute_remote_transaction(&tx, &mut clock).unwrap();
+        replay.apply_remote_transaction(&tx, &mut clock).unwrap();
     }
     let expected = serde_json::json!({"k": 4, "live": true});
     let replay = replay.as_map().unwrap();

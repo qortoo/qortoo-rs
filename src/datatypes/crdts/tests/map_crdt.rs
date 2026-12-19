@@ -1,14 +1,17 @@
+use std::sync::Arc;
+
+use super::{MapCrdt, MapRollbackAction};
 use crate::{
     DatatypeError, SnapshotErrorReason, SnapshotLimits,
     datatypes::{
         common::ReturnType,
         crdts::{
-            Crdt, GarbageCollect, LocalOperationOutcome, RollbackAction, map_crdt::MapCrdt,
-            snapshot::SnapshotCodec,
+            Crdt, GarbageCollect, LocalOperationOutcome, OperationExecutor,
+            snapshot::SnapshotCodec, tests::permutations,
         },
     },
     operations::{Operation, transaction::Transaction},
-    types::{operation_context::OperationContext, uid::Cuid},
+    types::{operation_context::OperationContext, timestamp::Timestamp, uid::Cuid},
     utils::test_utils::snapshot_write_options,
 };
 
@@ -22,7 +25,7 @@ fn operation(key: &str, value: Option<&[u8]>, lamport: u64) -> Operation {
 }
 
 fn remote(map: &mut MapCrdt, op: &Operation, writer: &str) -> Result<(), DatatypeError> {
-    map.execute_remote_operation(&OperationContext::try_new(
+    map.apply_remote(&OperationContext::try_new(
         op,
         &Cuid::try_from(writer).unwrap(),
         None,
@@ -35,13 +38,13 @@ fn local(
     key: &str,
     value: Option<&[u8]>,
     lamport: u64,
-) -> LocalOperationOutcome {
+) -> LocalOperationOutcome<MapRollbackAction> {
     let op = operation(key, value, lamport);
-    map.execute_local_operation(&OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap())
+    map.apply_local(&OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap())
         .unwrap()
 }
 
-fn previous(outcome: &LocalOperationOutcome) -> Option<&[u8]> {
+fn previous(outcome: &LocalOperationOutcome<MapRollbackAction>) -> Option<&[u8]> {
     let (LocalOperationOutcome::Applied {
         return_value: ReturnType::Map(value),
         ..
@@ -109,7 +112,7 @@ fn can_put_remove_and_snapshot_an_empty_key_locally_and_remotely() {
         local(&mut local_map, "", value, lamport);
         let op = operation("", value, lamport);
         let context = OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap();
-        remote_map.execute_remote_operation(&context).unwrap();
+        remote_map.apply_remote(&context).unwrap();
         assert_eq!(local_map, remote_map);
         assert_eq!(local_map.shared_value("").as_deref(), value);
         assert_eq!(
@@ -137,40 +140,25 @@ fn can_restore_absent_live_and_approved_tombstone_entries_in_reverse_order() {
     map.entries.get_mut("한 글/키\0").unwrap().tombstone_sseq = Some(9);
     let original = map.clone();
     let mut actions = Vec::new();
-    for (key, value, timestamp) in [
+    for (key, value, lamport) in [
         ("한 글/키\0", Some(b"null".as_slice()), 3),
         ("한 글/키\0", Some(b"[true]".as_slice()), 4),
         ("한 글/키\0", None, 5),
         ("new", Some(b"{}".as_slice()), 6),
         ("new", None, 7),
     ] {
-        let (_, action) = local(&mut map, key, value, timestamp).into_parts();
+        let (_, action) = local(&mut map, key, value, lamport).into_parts();
         assert!(!format!("{action:?}").contains("한 글"));
         actions.push(action);
     }
     for action in actions.into_iter().rev() {
-        let RollbackAction::Map(action) = action else {
-            panic!("expected a map rollback")
-        };
-        map.apply_rollback_action(action).unwrap();
+        map.apply_rollback(action).unwrap();
     }
     assert_eq!(map, original);
     assert_eq!(
         map.entries.get("한 글/키\0").unwrap().tombstone_sseq,
         Some(9)
     );
-}
-
-fn permutations(items: &mut [usize], index: usize, action: &mut impl FnMut(&[usize])) {
-    if index == items.len() {
-        action(items);
-        return;
-    }
-    for next in index..items.len() {
-        items.swap(index, next);
-        permutations(items, index + 1, action);
-        items.swap(index, next);
-    }
 }
 
 #[test]
@@ -230,10 +218,10 @@ fn can_record_the_server_sequence_only_for_a_winning_remove() {
     }
     let mut crdt = Crdt::Map(map);
     let mut lamport = 0;
-    crdt.execute_remote_transaction(&accepted, &mut lamport)
+    crdt.apply_remote_transaction(&accepted, &mut lamport)
         .unwrap();
     accepted.sseq = 9;
-    crdt.execute_remote_transaction(&accepted, &mut lamport)
+    crdt.apply_remote_transaction(&accepted, &mut lamport)
         .unwrap();
     let map = crdt.as_map().unwrap();
     assert_eq!(map.tombstone_sseq("absent"), Some(8));
@@ -333,7 +321,7 @@ fn can_reject_local_operations_without_advancing_the_winning_timestamp() {
         for value in [Some(b"1".as_slice()), None] {
             let op = operation("key", value, lamport);
             let context = OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap();
-            assert!(map.execute_local_operation(&context).is_err());
+            assert!(map.apply_local(&context).is_err());
             assert_eq!(map, before);
         }
     }
@@ -414,10 +402,10 @@ fn can_encode_exact_delete_sequences_without_trusting_standalone_bytes() {
 fn can_reject_malformed_snapshots_without_replacing_the_crdt() {
     let mut crdt = Crdt::new(crate::DataType::Map);
     let op = operation("kept", Some(b"true"), 1);
-    crdt.execute_local_operation(&OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap())
+    crdt.apply_local(&OperationContext::try_new(&op, &Cuid::new_nil(), None).unwrap())
         .unwrap();
     let before = crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let mut source = MapCrdt::default();
     local(&mut source, "a", Some(b"null"), 1);
@@ -433,18 +421,19 @@ fn can_reject_malformed_snapshots_without_replacing_the_crdt() {
     for (index, bytes) in cases.iter().enumerate() {
         assert!(
             matches!(
-                crdt.deserialize(bytes, Default::default(), None),
+                crdt.restore_snapshot(bytes, Default::default(), None),
                 Err(DatatypeError::SnapshotDecode(SnapshotErrorReason::Invalid))
             ),
             "case {index}"
         );
         assert_eq!(
-            crdt.serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            crdt.encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                 .unwrap(),
             before
         );
     }
-    crdt.deserialize(&valid, Default::default(), None).unwrap();
+    crdt.restore_snapshot(&valid, Default::default(), None)
+        .unwrap();
     assert_eq!(
         crdt.as_map().unwrap().shared_value("a").as_deref(),
         Some(b"null".as_slice())
@@ -457,10 +446,8 @@ fn can_recount_map_entries_after_collecting_only_eligible_tombstones() {
     let writer = Cuid::new();
     for (key, sseq) in [("eligible", 2), ("later", 3)] {
         let remove = operation(key, None, sseq);
-        map.execute_remote_operation(
-            &OperationContext::try_new(&remove, &writer, Some(sseq)).unwrap(),
-        )
-        .unwrap();
+        map.apply_remote(&OperationContext::try_new(&remove, &writer, Some(sseq)).unwrap())
+            .unwrap();
     }
     local(&mut map, "pending", Some(b"1"), 4);
     local(&mut map, "pending", None, 5);
@@ -492,4 +479,55 @@ fn can_recount_map_entries_after_collecting_only_eligible_tombstones() {
     assert_eq!(map.tombstone_count, tombstones);
     assert_eq!(map.tombstone_bytes, tombstone_bytes);
     assert_eq!(map.logical_state_bytes(), total_bytes);
+}
+
+#[test]
+fn can_share_map_operation_keys_and_values_with_new_entries() {
+    let mut map = MapCrdt::default();
+    let cuid = Cuid::new();
+    let key: Arc<str> = "live".into();
+    let value: Arc<[u8]> = b"null".as_slice().into();
+    let mut put = Operation::new_map_put(key.clone(), value.clone());
+    put.set_lamport(1);
+    let cloned_put = put.clone();
+    let context = OperationContext::try_new(&cloned_put, &cuid, Some(1)).unwrap();
+    map.apply_remote(&context).unwrap();
+
+    let (stored_key, entry) = map.entries.get_key_value("live").unwrap();
+    assert!(Arc::ptr_eq(&key, stored_key));
+    assert!(Arc::ptr_eq(&value, entry.v.as_ref().unwrap()));
+
+    let deleted_key: Arc<str> = "deleted".into();
+    let mut remove = Operation::new_map_remove(deleted_key.clone());
+    remove.set_lamport(2);
+    let cloned_remove = remove.clone();
+    let context = OperationContext::try_new(&cloned_remove, &cuid, Some(2)).unwrap();
+    map.apply_remote(&context).unwrap();
+
+    let (stored_key, tombstone) = map.entries.get_key_value("deleted").unwrap();
+    assert!(Arc::ptr_eq(&deleted_key, stored_key));
+    assert!(tombstone.v.is_none());
+    assert_eq!(tombstone.tombstone_sseq, Some(2));
+}
+
+#[test]
+fn can_reject_state_size_overflow_without_changing_the_map() {
+    let mut map = MapCrdt {
+        logical_bytes: u64::MAX,
+        ..Default::default()
+    };
+    let before = map.clone();
+    let error = map
+        .put(
+            "key".into(),
+            b"null".as_slice().into(),
+            &Timestamp::initial(),
+        )
+        .unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "[E202] internal error: execute operation: logical state size exceeds its accounting range"
+    );
+    assert_eq!(map, before);
 }

@@ -27,11 +27,11 @@ impl SnapshotCodec for VariableCrdt {
     ) -> Result<Self, SnapshotErrorReason> {
         let (codec, raw) = decode_frame(bytes, Self::KIND, limits, WINDOW_LOG)?;
         let dto: SnapshotVariable = decode_payload!(codec, raw.as_ref())?;
-        let timestamp = Timestamp::new(
+        let ts = Timestamp::new(
             dto.lamport,
             &Cuid::from_bytes(&dto.cuid).map_err(|_| SnapshotErrorReason::Invalid)?,
         );
-        let candidate = VariableCrdt::new(dto.value.as_bytes(), &timestamp);
+        let candidate = VariableCrdt::new(dto.value.as_bytes(), &ts);
         candidate
             .validate_state()
             .ok_or(SnapshotErrorReason::Invalid)?;

@@ -58,8 +58,13 @@ pub(crate) mod datatype {
     pub(crate) const LIST_INSERT_COUNT: &str = "invalid list insertion count";
     pub(crate) const LIST_PREDECESSOR: &str =
         "list insertion requires an existing predecessor with a lower Lamport time";
-    pub(crate) const LIST_DUPLICATE_ID: &str = "list element identity already exists";
-    pub(crate) const LIST_INVALID_JSON: &str = "invalid JSON in list operation";
+    pub(crate) const DUPLICATE_ELEMENT_ID: &str = "element identity already exists";
+    pub(crate) const EMPTY_OPERATION_TARGETS: &str = "operation requires at least one target";
+    pub(crate) const DUPLICATE_OPERATION_TARGET: &str = "operation contains a duplicate target";
+    pub(crate) const INVALID_OPERATION_TARGET: &str =
+        "operation requires an existing target with a lower creation Lamport time";
+    pub(crate) const TARGET_ALREADY_DELETED: &str = "operation target has already been deleted";
+    pub(crate) const INVALID_OPERATION_JSON: &str = "invalid JSON in operation";
     pub(crate) const STATE_SIZE_OVERFLOW: &str = "logical state size exceeds its accounting range";
 
     pub(crate) const COLLECTION_POLICY_VIOLATION_PREFIX: &str =

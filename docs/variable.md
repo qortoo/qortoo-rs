@@ -76,7 +76,7 @@ share a timestamp — reaching that case means something is corrupt, not merely 
 local write is held to a stricter version of the first rule: it must strictly advance the
 timestamp, or it indicates the local clock itself is broken.
 
-**Rollback restores, it does not invert.** A set's undo action is a copy of the winning state
+**Rollback restores, it does not invert.** A set's rollback action is a copy of the winning state
 from immediately before it, because the new value alone carries no trace of what it replaced.
 Undoing a transaction's sets in reverse returns both the value and its timestamp exactly to
 where they were before the transaction opened, including back to the initial state if the
@@ -164,9 +164,9 @@ interprets its payload — it only measures its size for memory accounting and h
 from logs. Validation happens exactly once, at the public boundary, rather than being repeated
 by every consumer of the operation.
 
-**The undo action never travels with the operation.** The previous state a rollback needs is
+**The rollback action never travels with the operation.** The previous state a rollback needs is
 data only the client that produced it can use; putting it on the wire would grow every
-operation by the size of a value nobody else needs, for the sole benefit of an undo that might
+operation by the size of a value nobody else needs, for the sole benefit of a rollback that might
 never happen.
 
 **Byte-for-byte storage, not canonical JSON.** Last-writer-wins never compares payloads for

@@ -168,6 +168,7 @@ pub enum ReturnType {
     Counter(i64),
     Variable(Arc<[u8]>),
     Map(Option<Arc<[u8]>>),
+    List(Vec<Arc<[u8]>>),
 }
 
 impl Debug for ReturnType {
@@ -175,6 +176,10 @@ impl Debug for ReturnType {
         match self {
             ReturnType::None => f.write_str("None"),
             ReturnType::Counter(value) => f.debug_tuple("Counter").field(value).finish(),
+            ReturnType::List(values) => f
+                .debug_struct("List")
+                .field("count", &values.len())
+                .finish(),
             ReturnType::Map(value) => f
                 .debug_struct("Map")
                 .field("value_size", &value.as_ref().map(|value| value.len()))

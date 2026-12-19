@@ -1,33 +1,49 @@
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{collections::HashSet, sync::Arc};
 
-use super::timed_node::TimedNode;
+use super::{
+    LocalOperationOutcome, OperationExecutor,
+    list_arena::{ListArena, SlotId},
+    timed_node::TimedNode,
+};
 use crate::{
     DatatypeError,
+    datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
-    operations::body::OperationBody,
+    operations::body::{ListInsertBody, ListRemoveBody, ListUpdateBody, OperationBody},
     types::{element_id::ElementId, operation_context::OperationContext, timestamp::Timestamp},
-    utils::json::validate_json_str,
+    utils::json::JsonBytes,
 };
 
-/// Physical order includes tombstones, which remain valid predecessors for incoming inserts.
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq, derive_more::Debug, derive_more::Display)]
 #[cfg_attr(test, derive(Clone))]
-pub(super) struct ListCrdt {
-    order: Vec<ElementId>,
-    nodes: HashMap<ElementId, TimedNode>,
+#[debug("ListCrdt(live:{}, nodes:{})", live_count, nodes.len())]
+#[display("(live:{}, nodes:{})", live_count, nodes.len())]
+pub struct ListCrdt {
+    nodes: ListArena,
     live_count: usize,
     logical_bytes: u64,
 }
 
-/// Later edits are undone first, so the original batch is contiguous again.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct InsertUndo {
-    range: Range<usize>,
+pub(crate) struct ListRollbackAction {
     previous_bytes: u64,
+    previous_live_count: usize,
+    change: ListChange,
+}
+
+#[derive(derive_more::Debug, PartialEq, Eq)]
+enum ListChange {
+    // Later edits are rolled back first, so the original batch is contiguous again.
+    Insert {
+        first: ElementId,
+        count: usize,
+    },
+    #[debug("Replace(count:{})", _0.len())]
+    Replace(Vec<(ElementId, TimedNode)>),
 }
 
 impl ListCrdt {
-    pub(super) fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.live_count
     }
 
@@ -35,25 +51,32 @@ impl ListCrdt {
         self.logical_bytes
     }
 
-    fn is_live(&self, id: &ElementId) -> bool {
-        self.nodes[id].v.is_some()
+    pub(crate) fn shared_live_values(&self) -> Vec<Arc<[u8]>> {
+        self.nodes
+            .iter()
+            .filter_map(|(_, node)| node.v.clone())
+            .collect()
     }
 
     /// Return the ID immediately before visible position `pos`, or None at the head.
-    pub(super) fn predecessor_id(&self, pos: usize) -> Result<Option<&ElementId>, DatatypeError> {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Local List position resolution awaits the builder"
+        )
+    )]
+    pub(crate) fn predecessor_id(&self, pos: usize) -> Result<Option<&ElementId>, DatatypeError> {
         if pos > self.len() {
             return Err(DatatypeError::InvalidArgument(msg::LIST_RANGE.into()));
         }
         if pos == 0 {
             return Ok(None);
         }
-        if pos == self.len() {
-            return Ok(self.order.iter().rev().find(|id| self.is_live(id)));
-        }
         Ok(self.visible_ids(pos - 1, 1)?.next())
     }
 
-    pub(super) fn visible_ids(
+    pub(crate) fn visible_ids(
         &self,
         pos: usize,
         count: usize,
@@ -61,65 +84,54 @@ impl ListCrdt {
         if count == 0 || pos >= self.len() || count > self.len() - pos {
             return Err(DatatypeError::InvalidArgument(msg::LIST_RANGE.into()));
         }
-        let has_tombstones = self.len() != self.order.len();
-        let (ids, skip) = if has_tombstones {
-            (&self.order[..], pos)
-        } else {
-            (&self.order[pos..], 0)
-        };
-        Ok(ids
-            .iter()
-            .filter(move |id| !has_tombstones || self.is_live(id))
-            .skip(skip)
-            .take(count))
+        Ok(self.nodes.visible_ids(pos, self.len()).take(count))
     }
 
-    fn insertion_index(
+    /// Resolve the operation's predecessor, then skip concurrent insertions with
+    /// newer creation timestamps. A retained tombstone is still a valid predecessor.
+    fn resolve_rga_predecessor(
         &self,
         predecessor_id: Option<&ElementId>,
-        timestamp: &Timestamp,
-    ) -> Result<usize, DatatypeError> {
-        let start = match predecessor_id {
-            None => 0,
-            Some(predecessor_id) => {
-                if predecessor_id.timestamp().lamport() >= timestamp.lamport() {
-                    return Err(execution_error(msg::LIST_PREDECESSOR));
-                }
-                self.order
-                    .iter()
-                    .rposition(|id| id == predecessor_id)
-                    .ok_or_else(|| execution_error(msg::LIST_PREDECESSOR))?
-                    + 1
-            }
+        ts: &Timestamp,
+    ) -> Result<Option<SlotId>, DatatypeError> {
+        let previous = match predecessor_id {
+            None => None,
+            Some(id) => Some(
+                self.nodes
+                    .slot_for_id(id)
+                    .filter(|_| id.timestamp().lamport() < ts.lamport())
+                    .ok_or_else(|| execution_error(msg::LIST_PREDECESSOR))?,
+            ),
         };
-        // RGA compares creation timestamps, never the last update or delimiter.
-        let newer = self.order[start..]
-            .iter()
-            .take_while(|id| id.timestamp() > timestamp)
-            .count();
-        Ok(start + newer)
+        Ok(self
+            .nodes
+            .successors_after_slot(previous)
+            .take_while(|(_, id)| id.timestamp() > ts)
+            .last()
+            .map(|(slot, _)| slot)
+            .or(previous))
     }
 
-    /// Check the whole batch before changing either index. An earlier element
+    /// Check the whole batch before linking any nodes. An earlier element
     /// of a replayed batch may already have been reclaimed, so check every ID.
     fn validate_insert_and_measure(
         &self,
-        timestamp: &Timestamp,
-        values: &[Arc<[u8]>],
+        ts: &Timestamp,
+        values: &[JsonBytes],
     ) -> Result<u64, DatatypeError> {
         if values.is_empty() || u32::try_from(values.len() - 1).is_err() {
             return Err(execution_error(msg::LIST_INSERT_COUNT));
         }
         let mut bytes = self.logical_bytes;
         for (index, value) in values.iter().enumerate() {
-            validate_json_str(value).map_err(|_| execution_error(msg::LIST_INVALID_JSON))?;
             if self
                 .nodes
-                .contains_key(&ElementId::new(timestamp, index as u32))
+                .slot_for_id(&ElementId::new(ts, index as u32))
+                .is_some()
             {
-                return Err(execution_error(msg::LIST_DUPLICATE_ID));
+                return Err(execution_error(msg::DUPLICATE_ELEMENT_ID));
             }
-            bytes = TimedNode::logical_bytes_for(value.len())
+            bytes = TimedNode::logical_bytes_for(value.as_shared().len())
                 .and_then(|n| n.checked_add(ElementId::SIZE))
                 .and_then(|n| bytes.checked_add(n))
                 .ok_or_else(|| execution_error(msg::STATE_SIZE_OVERFLOW))?;
@@ -127,45 +139,216 @@ impl ListCrdt {
         Ok(bytes)
     }
 
-    pub(super) fn insert(
+    fn execute_operation(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<InsertUndo, DatatypeError> {
-        let OperationBody::ListInsert(body) = context.body() else {
-            return Err(execution_error(msg::UNSUPPORTED_OPERATION));
-        };
-        let timestamp = context.timestamp();
-        let start = self.insertion_index(body.predecessor_id.as_ref(), timestamp)?;
-        let bytes = self.validate_insert_and_measure(timestamp, &body.values)?;
-        let count = body.values.len();
-        let undo = InsertUndo {
-            range: start..start + count,
-            previous_bytes: self.logical_bytes,
-        };
-
-        self.nodes.reserve(count);
-        let ids = body.values.iter().enumerate().map(|(index, value)| {
-            let id = ElementId::new(timestamp, index as u32);
-            let node = TimedNode {
-                ts: timestamp.clone(),
-                v: Some(Arc::clone(value)),
-                tombstone_sseq: None,
-            };
-            self.nodes.insert(id.clone(), node);
-            id
-        });
-        self.order.splice(start..start, ids);
-        self.live_count += count;
-        self.logical_bytes = bytes;
-        Ok(undo)
+    ) -> Result<Option<ListRollbackAction>, DatatypeError> {
+        match context.body() {
+            OperationBody::ListInsert(body) => self.insert(context.timestamp(), body).map(Some),
+            OperationBody::ListUpdate(body) => self.update(context, body),
+            OperationBody::ListRemove(body) => self.remove(context, body),
+            _ => Err(execution_error(msg::UNSUPPORTED_OPERATION)),
+        }
     }
 
-    pub(super) fn undo_insert(&mut self, undo: InsertUndo) {
-        self.live_count -= undo.range.len();
-        for id in self.order.drain(undo.range) {
-            self.nodes.remove(&id);
+    fn insert(
+        &mut self,
+        ts: &Timestamp,
+        body: &ListInsertBody,
+    ) -> Result<ListRollbackAction, DatatypeError> {
+        let mut previous = self.resolve_rga_predecessor(body.predecessor_id.as_ref(), ts)?;
+        let bytes = self.validate_insert_and_measure(ts, &body.values)?;
+        let count = body.values.len();
+        let action = self.rollback_action(ListChange::Insert {
+            first: ElementId::new(ts, 0),
+            count,
+        });
+
+        self.nodes.reserve(count);
+        for (index, value) in body.values.iter().enumerate() {
+            let id = ElementId::new(ts, index as u32);
+            let node = TimedNode::live(ts.clone(), Arc::clone(value.as_shared()));
+            previous = Some(self.nodes.insert_after_slot(previous, id, node));
         }
-        self.logical_bytes = undo.previous_bytes;
+        self.live_count += count;
+        self.logical_bytes = bytes;
+        Ok(action)
+    }
+
+    fn update(
+        &mut self,
+        context: &OperationContext<'_>,
+        body: &ListUpdateBody,
+    ) -> Result<Option<ListRollbackAction>, DatatypeError> {
+        self.update_or_remove(
+            context,
+            body.entries
+                .iter()
+                .map(|(id, value)| (id, Some(value.as_shared()))),
+        )
+    }
+
+    fn remove(
+        &mut self,
+        context: &OperationContext<'_>,
+        body: &ListRemoveBody,
+    ) -> Result<Option<ListRollbackAction>, DatatypeError> {
+        self.update_or_remove(context, body.targets.iter().map(|id| (id, None)))
+    }
+
+    /// Stage only winning changes. Swapping them into the index reuses the
+    /// same buffer for rollback without cloning the previous nodes.
+    fn update_or_remove<'a>(
+        &mut self,
+        context: &OperationContext<'_>,
+        targets: impl ExactSizeIterator<Item = (&'a ElementId, Option<&'a Arc<[u8]>>)>,
+    ) -> Result<Option<ListRollbackAction>, DatatypeError> {
+        let count = targets.len();
+        if count == 0 {
+            return Err(execution_error(msg::EMPTY_OPERATION_TARGETS));
+        }
+        let mut seen = HashSet::new();
+        let mut changes = Vec::new();
+        let mut bytes = self.logical_bytes;
+        let mut live_count = self.live_count;
+        for (id, value) in targets {
+            if count > 1 && !seen.insert(id) {
+                return Err(execution_error(msg::DUPLICATE_OPERATION_TARGET));
+            }
+            let current = self
+                .nodes
+                .node_by_id(id)
+                .filter(|_| id.timestamp().lamport() < context.timestamp().lamport())
+                .ok_or_else(|| execution_error(msg::INVALID_OPERATION_TARGET))?;
+            let Some(next) = Self::replacement(context, current, value)? else {
+                // Conflict resolution leaves this element unchanged.
+                continue;
+            };
+            // The ID and metadata cost stay fixed, even on deletion.
+            bytes = bytes
+                .checked_sub(current.value_len() as u64)
+                .and_then(|n| n.checked_add(next.value_len() as u64))
+                .ok_or_else(|| execution_error(msg::STATE_SIZE_OVERFLOW))?;
+            // Only the first deletion of an element reduces the live count.
+            if current.v.is_some() && next.v.is_none() {
+                live_count -= 1;
+            }
+            changes.push((id.clone(), next));
+        }
+        if changes.is_empty() {
+            return Ok(None);
+        }
+        self.swap_nodes(&mut changes);
+        let action = self.rollback_action(ListChange::Replace(changes));
+        self.logical_bytes = bytes;
+        self.live_count = live_count;
+        Ok(Some(action))
+    }
+
+    fn replacement(
+        context: &OperationContext<'_>,
+        current: &TimedNode,
+        value: Option<&Arc<[u8]>>,
+    ) -> Result<Option<TimedNode>, DatatypeError> {
+        let ts = context.timestamp();
+        if let Some(value) = value {
+            if current.v.is_none()
+                || !context.should_apply_lww(&current.ts, current.v.as_deref(), Some(value))?
+            {
+                return Ok(None);
+            }
+            return Ok(Some(TimedNode::live(ts.clone(), Arc::clone(value))));
+        }
+
+        // Remove wins over every update. Only compare timestamps between
+        // deletions; the highest accepted sseq may come from a different one.
+        let mut deletion_ts = ts;
+        let mut sseq = context.sseq;
+        if current.v.is_none() {
+            deletion_ts = deletion_ts.max(&current.ts);
+            sseq = sseq.max(current.tombstone_sseq);
+            if deletion_ts == &current.ts && sseq == current.tombstone_sseq {
+                return Ok(None);
+            }
+        }
+        Ok(Some(TimedNode::tombstone(deletion_ts.clone(), sseq)))
+    }
+
+    fn rollback_action(&self, change: ListChange) -> ListRollbackAction {
+        ListRollbackAction {
+            previous_bytes: self.logical_bytes,
+            previous_live_count: self.live_count,
+            change,
+        }
+    }
+
+    fn swap_nodes(&mut self, changes: &mut [(ElementId, TimedNode)]) {
+        for (id, replacement_node) in changes {
+            let current_node = self
+                .nodes
+                .node_by_id_mut(id)
+                .expect("validated list target remains indexed");
+            std::mem::swap(current_node, replacement_node);
+        }
+    }
+}
+
+impl OperationExecutor for ListCrdt {
+    type Rollback = ListRollbackAction;
+
+    fn apply_local(
+        &mut self,
+        context: &OperationContext<'_>,
+    ) -> Result<LocalOperationOutcome<Self::Rollback>, DatatypeError> {
+        // Local positions resolve to live elements under the same write lock.
+        // A stale target is a failed local write, never a partial remote-style merge.
+        let previous = |id: &ElementId| {
+            let node = self
+                .nodes
+                .node_by_id(id)
+                .ok_or_else(|| execution_error(msg::INVALID_OPERATION_TARGET))?;
+            node.validate_local_timestamp(context.timestamp())?;
+            node.v
+                .clone()
+                .ok_or_else(|| execution_error(msg::TARGET_ALREADY_DELETED))
+        };
+        let result = match context.body() {
+            OperationBody::ListInsert(_) => ReturnType::None,
+            OperationBody::ListUpdate(body) => ReturnType::List(
+                body.entries
+                    .iter()
+                    .map(|(id, _)| previous(id))
+                    .collect::<Result<_, _>>()?,
+            ),
+            OperationBody::ListRemove(body) => ReturnType::List(
+                body.targets
+                    .iter()
+                    .map(previous)
+                    .collect::<Result<_, _>>()?,
+            ),
+            _ => return Err(execution_error(msg::UNSUPPORTED_OPERATION)),
+        };
+        let action = self
+            .execute_operation(context)?
+            .ok_or_else(|| execution_error(msg::LOCAL_TIMESTAMP_NOT_ADVANCED))?;
+        Ok(LocalOperationOutcome::new(result, action))
+    }
+
+    fn apply_remote(
+        &mut self,
+        context: &OperationContext<'_>,
+    ) -> Result<Option<Self::Rollback>, DatatypeError> {
+        self.execute_operation(context)
+    }
+
+    fn apply_rollback(&mut self, action: Self::Rollback) -> Result<(), DatatypeError> {
+        match action.change {
+            ListChange::Insert { first, count } => self.nodes.unlink_batch_from_id(&first, count),
+            ListChange::Replace(mut previous) => self.swap_nodes(&mut previous),
+        }
+        self.live_count = action.previous_live_count;
+        self.logical_bytes = action.previous_bytes;
+        Ok(())
     }
 }
 
@@ -174,123 +357,5 @@ fn execution_error(message: &str) -> DatatypeError {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-    use crate::{operations::Operation, types::uid::Cuid};
-
-    pub fn timestamp(writer: u8, clock: u64) -> Timestamp {
-        Timestamp::new(clock, &Cuid::try_from(format!("{writer:016}")).unwrap())
-    }
-
-    pub fn apply(
-        list: &mut ListCrdt,
-        ts: &Timestamp,
-        predecessor_id: Option<ElementId>,
-        values: &[&str],
-    ) -> Result<InsertUndo, DatatypeError> {
-        let mut op = Operation::new_list_insert(
-            predecessor_id,
-            values.iter().map(|s| Arc::from(s.as_bytes())).collect(),
-        );
-        op.set_lamport(ts.lamport());
-        list.insert(&OperationContext::try_new(&op, ts.cuid(), None)?)
-    }
-
-    pub fn check(list: &ListCrdt, expected: &[&str]) {
-        assert_eq!(list.len(), expected.len());
-        assert_eq!(list.nodes.len(), list.order.len());
-        assert_eq!(
-            list.order
-                .iter()
-                .collect::<std::collections::HashSet<_>>()
-                .len(),
-            list.nodes.len()
-        );
-        let mut bytes = 0;
-        let mut visible = Vec::new();
-        for id in &list.order {
-            let node = &list.nodes[id];
-            bytes += 70;
-            if let Some(value) = &node.v {
-                bytes += value.len() as u64;
-                visible.push(std::str::from_utf8(value).unwrap());
-            }
-        }
-        assert_eq!(list.logical_state_bytes(), bytes);
-        assert_eq!(visible, expected);
-    }
-
-    #[test]
-    fn can_resolve_visible_ranges_and_keep_deleted_predecessors() {
-        let mut list = ListCrdt::default();
-        let a = timestamp(1, 1);
-        apply(&mut list, &a, None, &["0", "null", "2", "3", "4"]).unwrap();
-        let id = |i| ElementId::new(&a, i);
-        for i in [0, 2, 4] {
-            let node = list.nodes.get_mut(&id(i)).unwrap();
-            node.ts = timestamp(2, 9);
-            node.v = None;
-            list.live_count -= 1;
-            list.logical_bytes -= 1;
-        }
-        check(&list, &["null", "3"]);
-        assert_eq!(list.predecessor_id(0).unwrap(), None);
-        assert_eq!(list.predecessor_id(1).unwrap(), Some(&id(1)));
-        assert_eq!(list.predecessor_id(2).unwrap(), Some(&id(3)));
-        assert!(list.predecessor_id(3).is_err());
-        assert_eq!(
-            list.visible_ids(0, 2).unwrap().collect::<Vec<_>>(),
-            [&id(1), &id(3)]
-        );
-        for (pos, count) in [(0, 0), (1, usize::MAX), (2, 1), (usize::MAX, 1)] {
-            assert!(matches!(
-                list.visible_ids(pos, count),
-                Err(DatatypeError::InvalidArgument(_))
-            ));
-        }
-        apply(&mut list, &timestamp(3, 2), Some(id(2)), &["6"]).unwrap();
-        check(&list, &["null", "6", "3"]);
-        let predecessor_id = list.predecessor_id(1).unwrap().cloned();
-        apply(&mut list, &timestamp(1, 10), predecessor_id, &["7"]).unwrap();
-        check(&list, &["null", "7", "6", "3"]);
-        assert_eq!(list.order[2], ElementId::new(&timestamp(1, 10), 0));
-    }
-
-    #[test]
-    fn can_reject_state_size_overflow_without_partial_insertions() {
-        let mut list = ListCrdt::default();
-        apply(&mut list, &timestamp(1, 1), None, &["1"]).unwrap();
-        let next = timestamp(2, 2);
-        list.logical_bytes = u64::MAX - 71;
-        let before = list.clone();
-        assert!(apply(&mut list, &next, None, &["1", "2"]).is_err());
-        assert!(list == before);
-    }
-
-    #[test]
-    fn can_order_insertions_by_creation_even_after_a_newer_edit() {
-        let mut list = ListCrdt::default();
-        let initial = timestamp(1, 1);
-        apply(&mut list, &initial, None, &["1", "2"]).unwrap();
-        let first = ElementId::new(&initial, 0);
-        let second = ElementId::new(&initial, 1);
-        list.nodes.get_mut(&second).unwrap().ts = timestamp(2, 8);
-        apply(&mut list, &timestamp(3, 2), Some(first), &["3"]).unwrap();
-        check(&list, &["1", "3", "2"]);
-    }
-
-    #[test]
-    fn can_detect_a_late_id_collision_after_the_first_element_was_collected() {
-        let mut list = ListCrdt::default();
-        let ts = timestamp(1, 1);
-        apply(&mut list, &ts, None, &["1", "2"]).unwrap();
-        let first = list.order.remove(0);
-        list.nodes.remove(&first);
-        list.live_count -= 1;
-        list.logical_bytes -= 71;
-        let before = list.clone();
-        assert!(apply(&mut list, &ts, None, &["1", "2"]).is_err());
-        assert!(list == before);
-        check(&list, &["2"]);
-    }
-}
+#[path = "tests/list_crdt.rs"]
+mod tests;

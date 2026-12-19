@@ -4,7 +4,7 @@ use crate::{
     SnapshotLimits,
     datatypes::{
         common::ReturnType,
-        crdts::{RollbackAction, counter_crdt::CounterCrdt, snapshot::SnapshotCodec},
+        crdts::{OperationExecutor, counter_crdt::CounterCrdt, snapshot::SnapshotCodec},
     },
     operations::Operation,
     types::{operation_context::OperationContext, uid::Cuid},
@@ -62,16 +62,13 @@ fn can_return_and_apply_a_counter_rollback_action() {
         let mut operation = Operation::new_counter_increase(delta);
         operation.set_lamport(1);
         let context = OperationContext::try_new(&operation, &Cuid::default(), None).unwrap();
-        let outcome = counter.execute_local_operation(&context).unwrap();
+        let outcome = counter.apply_local(&context).unwrap();
         let (return_value, action) = outcome.into_parts();
-        let RollbackAction::Counter(action) = action else {
-            panic!("expected a counter rollback action");
-        };
 
         assert!(matches!(return_value, ReturnType::Counter(value) if value == expected_value));
         assert_eq!(counter.value(), expected_value);
 
-        counter.apply_rollback_action(action).unwrap();
+        counter.apply_rollback(action).unwrap();
         assert_eq!(counter.value(), initial_value);
     }
 }

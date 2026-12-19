@@ -156,6 +156,11 @@ impl Datatype for TransactionalDatatype {
                 drop(crdt);
                 decode_json_value(&value)
             }
+            Crdt::List(list) => {
+                let values = list.shared_live_values();
+                drop(crdt);
+                values.iter().map(|value| decode_json_value(value)).collect::<Result<Vec<_>,_>>().map(Value::Array)
+            }
             Crdt::Map(map) => {
                 let entries = map.shared_live_entries();
                 drop(crdt);
@@ -590,7 +595,7 @@ mod tests_transactional {
                         mutable.op_id.clone(),
                         mutable
                             .crdt
-                            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                             .unwrap(),
                     )
                 };
@@ -607,7 +612,7 @@ mod tests_transactional {
                     assert_eq!(
                         mutable
                             .crdt
-                            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                             .unwrap(),
                         snapshot
                     );
@@ -673,7 +678,7 @@ mod tests_transactional {
             let baseline = (
                 mutable
                     .crdt
-                    .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                    .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                     .unwrap(),
                 mutable.op_id.clone(),
                 mutable.push_buffer.mem_size,
@@ -706,7 +711,7 @@ mod tests_transactional {
             assert_eq!(
                 mutable
                     .crdt
-                    .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                    .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                     .unwrap(),
                 snapshot
             );

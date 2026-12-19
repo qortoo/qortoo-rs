@@ -2,7 +2,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::{
-    SnapshotErrorReason, SnapshotLimits, datatypes::Crdt, operations::body::OperationBody,
+    SnapshotErrorReason, SnapshotLimits,
+    datatypes::{Crdt, OperationExecutor},
+    operations::body::OperationBody,
 };
 
 #[test]
@@ -215,7 +217,7 @@ fn can_serve_a_snapshot_without_accessing_client_state(#[case] keep_busy_handle:
     };
     let mut restored = Crdt::new(DataType::Counter);
     restored
-        .deserialize(&body.data, Default::default(), None)
+        .restore_snapshot(&body.data, Default::default(), None)
         .unwrap();
     assert_eq!(restored.as_counter().unwrap().value(), 7);
     assert!(pulled.transactions.is_empty());
@@ -288,7 +290,7 @@ fn can_apply_snapshot_policy_for_each_available_writer_and_datatype() {
                 assert_eq!(body.data[7], expected_compression.id());
                 let mut restored = Crdt::new(kind);
                 restored
-                    .deserialize(&body.data, Default::default(), None)
+                    .restore_snapshot(&body.data, Default::default(), None)
                     .unwrap();
                 match kind {
                     DataType::Counter => assert_eq!(restored.as_counter().unwrap().value(), 7),
@@ -325,9 +327,7 @@ fn can_keep_subscription_progress_when_snapshot_capture_fails() {
     let mut operation = Operation::new_variable_set(b"not-json".as_slice().into());
     operation.set_lamport(1);
     invalid
-        .execute_remote_operation(
-            &OperationContext::try_new(&operation, &create.cuid, None).unwrap(),
-        )
+        .apply_remote(&OperationContext::try_new(&operation, &create.cuid, None).unwrap())
         .unwrap();
     let valid = std::mem::replace(&mut server.synced.crdt, invalid);
     let subscribe =

@@ -197,16 +197,14 @@ impl SnapshotMapRow<'_> {
             .get(self.cuid_index as usize)
             .ok_or(SnapshotErrorReason::Invalid)?;
         self.validate_tombstone_sseq(head)?;
-        let value = self
-            .value
-            .map(|value| validate_json_str(value.as_bytes()).map(|_| Arc::from(value.as_bytes())))
-            .transpose()
-            .map_err(|_| SnapshotErrorReason::Invalid)?;
-        Ok(TimedNode {
-            ts: Timestamp::new(self.lamport, cuid),
-            v: value,
-            tombstone_sseq: self.tombstone_sseq,
-        })
+        let ts = Timestamp::new(self.lamport, cuid);
+        match self.value {
+            Some(value) => {
+                validate_json_str(value.as_bytes()).map_err(|_| SnapshotErrorReason::Invalid)?;
+                Ok(TimedNode::live(ts, Arc::from(value.as_bytes())))
+            }
+            None => Ok(TimedNode::tombstone(ts, self.tombstone_sseq)),
+        }
     }
 
     fn validate_tombstone_sseq(&self, head: Option<SnapshotHead>) -> WireResult<()> {

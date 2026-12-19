@@ -4,7 +4,9 @@ use std::{
     sync::Arc,
 };
 
-use super::{LocalOperationOutcome, RollbackAction, crdt::GarbageCollect, timed_node::TimedNode};
+use super::{
+    LocalOperationOutcome, OperationExecutor, crdt::GarbageCollect, timed_node::TimedNode,
+};
 use crate::{
     DatatypeError,
     datatypes::common::ReturnType,
@@ -128,10 +130,37 @@ impl MapCrdt {
             .ok_or_else(|| execution_error(msg::STATE_SIZE_OVERFLOW))
     }
 
-    pub(crate) fn execute_local_operation(
+    #[cfg(test)]
+    pub(crate) fn tombstone_sseq(&self, key: &str) -> Option<u64> {
+        self.entries.get(key)?.tombstone_sseq
+    }
+
+    fn put(
+        &mut self,
+        key: Arc<str>,
+        value: Arc<[u8]>,
+        ts: &Timestamp,
+    ) -> Result<Option<TimedNode>, DatatypeError> {
+        self.replace(key, Some(TimedNode::live(ts.clone(), value)))
+    }
+
+    fn remove(
+        &mut self,
+        key: Arc<str>,
+        ts: &Timestamp,
+        tombstone_sseq: Option<u64>,
+    ) -> Result<Option<TimedNode>, DatatypeError> {
+        self.replace(key, Some(TimedNode::tombstone(ts.clone(), tombstone_sseq)))
+    }
+}
+
+impl OperationExecutor for MapCrdt {
+    type Rollback = MapRollbackAction;
+
+    fn apply_local(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<LocalOperationOutcome, DatatypeError> {
+    ) -> Result<LocalOperationOutcome<Self::Rollback>, DatatypeError> {
         let (key, value) = context.map_input()?;
         let current = self.entries.get(key);
         if value.is_none() && current.is_none_or(|entry| entry.v.is_none()) {
@@ -149,17 +178,17 @@ impl MapCrdt {
         let previous_value = previous.as_ref().and_then(|entry| entry.v.clone());
         Ok(LocalOperationOutcome::new(
             ReturnType::Map(previous_value),
-            RollbackAction::Map(MapRollbackAction {
+            MapRollbackAction {
                 key: key.clone(),
                 previous,
-            }),
+            },
         ))
     }
 
-    pub(crate) fn execute_remote_operation(
+    fn apply_remote(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<Option<RollbackAction>, DatatypeError> {
+    ) -> Result<Option<Self::Rollback>, DatatypeError> {
         let (key, value) = context.map_input()?;
         if let Some(entry) = self.entries.get(key) {
             if !context.should_apply_lww(&entry.ts, entry.v.as_deref(), value.map(AsRef::as_ref))? {
@@ -170,53 +199,13 @@ impl MapCrdt {
             Some(value) => self.put(key.clone(), value.clone(), context.timestamp()),
             None => self.remove(key.clone(), context.timestamp(), context.sseq),
         }?;
-        Ok(Some(RollbackAction::Map(MapRollbackAction {
+        Ok(Some(MapRollbackAction {
             key: key.clone(),
             previous,
-        })))
+        }))
     }
 
-    #[cfg(test)]
-    pub(crate) fn tombstone_sseq(&self, key: &str) -> Option<u64> {
-        self.entries.get(key)?.tombstone_sseq
-    }
-
-    fn put(
-        &mut self,
-        key: Arc<str>,
-        value: Arc<[u8]>,
-        timestamp: &Timestamp,
-    ) -> Result<Option<TimedNode>, DatatypeError> {
-        self.replace(
-            key,
-            Some(TimedNode {
-                ts: timestamp.clone(),
-                v: Some(value),
-                tombstone_sseq: None,
-            }),
-        )
-    }
-
-    fn remove(
-        &mut self,
-        key: Arc<str>,
-        timestamp: &Timestamp,
-        tombstone_sseq: Option<u64>,
-    ) -> Result<Option<TimedNode>, DatatypeError> {
-        self.replace(
-            key,
-            Some(TimedNode {
-                ts: timestamp.clone(),
-                v: None,
-                tombstone_sseq,
-            }),
-        )
-    }
-
-    pub(crate) fn apply_rollback_action(
-        &mut self,
-        action: MapRollbackAction,
-    ) -> Result<(), DatatypeError> {
+    fn apply_rollback(&mut self, action: Self::Rollback) -> Result<(), DatatypeError> {
         self.replace(action.key, action.previous)?;
         Ok(())
     }
@@ -284,59 +273,5 @@ impl Display for MapCrdt {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn can_share_map_operation_keys_and_values_with_new_entries() {
-        use crate::{operations::Operation, types::uid::Cuid};
-
-        let mut map = MapCrdt::default();
-        let cuid = Cuid::new();
-        let key: Arc<str> = "live".into();
-        let value: Arc<[u8]> = b"null".as_slice().into();
-        let mut put = Operation::new_map_put(key.clone(), value.clone());
-        put.set_lamport(1);
-        let cloned_put = put.clone();
-        let context = OperationContext::try_new(&cloned_put, &cuid, Some(1)).unwrap();
-        map.execute_remote_operation(&context).unwrap();
-
-        let (stored_key, entry) = map.entries.get_key_value("live").unwrap();
-        assert!(Arc::ptr_eq(&key, stored_key));
-        assert!(Arc::ptr_eq(&value, entry.v.as_ref().unwrap()));
-
-        let deleted_key: Arc<str> = "deleted".into();
-        let mut remove = Operation::new_map_remove(deleted_key.clone());
-        remove.set_lamport(2);
-        let cloned_remove = remove.clone();
-        let context = OperationContext::try_new(&cloned_remove, &cuid, Some(2)).unwrap();
-        map.execute_remote_operation(&context).unwrap();
-
-        let (stored_key, tombstone) = map.entries.get_key_value("deleted").unwrap();
-        assert!(Arc::ptr_eq(&deleted_key, stored_key));
-        assert!(tombstone.v.is_none());
-        assert_eq!(tombstone.tombstone_sseq, Some(2));
-    }
-
-    #[test]
-    fn can_reject_state_size_overflow_without_changing_the_map() {
-        let mut map = MapCrdt {
-            logical_bytes: u64::MAX,
-            ..Default::default()
-        };
-        let before = map.clone();
-        let error = map
-            .put(
-                "key".into(),
-                b"null".as_slice().into(),
-                &Timestamp::initial(),
-            )
-            .unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "[E202] internal error: execute operation: logical state size exceeds its accounting range"
-        );
-        assert_eq!(map, before);
-    }
-}
+#[path = "tests/map_crdt.rs"]
+mod tests;

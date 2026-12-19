@@ -121,7 +121,7 @@ fn sample(
     // Each sample starts with an independently restored live tree.
     let mut state = Crdt::new(DataType::Map);
     state
-        .deserialize(&workload.input, limits, Some(workload.input_head))
+        .restore_snapshot(&workload.input, limits, Some(workload.input_head))
         .unwrap();
     let mut clock = workload.input_head.lamport;
     let frames = BATCH_COUNT / interval;
@@ -137,7 +137,7 @@ fn sample(
         measurements.push((batch_number, "apply", apply));
         if batch_number.is_multiple_of(interval) {
             let ((), save) = mode.capture(|| {
-                let frame = black_box(&state).serialize(options, limits).unwrap();
+                let frame = black_box(&state).encode_snapshot(options, limits).unwrap();
                 total_frame_bytes += frame.len();
                 last = Some(frame);
             });
@@ -151,7 +151,7 @@ fn sample(
     let last = last.unwrap();
     let mut restored = Crdt::new(DataType::Map);
     restored
-        .deserialize(&last, limits, Some(workload.final_head))
+        .restore_snapshot(&last, limits, Some(workload.final_head))
         .unwrap();
     assert_eq!(restored.as_map(), workload.expected.as_map());
     if round < WARMUP_ROUNDS {

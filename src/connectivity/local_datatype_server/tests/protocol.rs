@@ -41,7 +41,7 @@ fn can_reject_deletion_with_transactions_without_changing_backend_state(#[case] 
     let crdt = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let lamport = server.synced.lamport;
     let sseq = server.synced.sseq_at_server;
@@ -83,7 +83,7 @@ fn can_reject_deletion_with_transactions_without_changing_backend_state(#[case] 
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         crdt
     );
@@ -113,7 +113,7 @@ fn can_reject_nonsequential_new_transactions_without_publishing_batch(#[case] se
     let before = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let history = server.synced.history.clone();
     let checkpoints = server.synced.checkpoints.clone();
@@ -140,7 +140,7 @@ fn can_reject_nonsequential_new_transactions_without_publishing_batch(#[case] se
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         before
     );
@@ -196,7 +196,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
     let before = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let history = server.synced.history.clone();
     let checkpoints = server.synced.checkpoints.clone();
@@ -217,7 +217,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         before
     );
@@ -235,7 +235,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
     let after = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     assert!(server.process(&pushed, false).unwrap().error.is_none());
     pushed.transactions.clear();
@@ -244,7 +244,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         after
     );
@@ -991,7 +991,7 @@ fn can_fence_retired_generations_and_accept_a_fresh_subscription() {
     let crdt = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let head = server.synced.sseq_at_server;
     let gc = server.synced.sseq_gc_safe;
@@ -1024,7 +1024,7 @@ fn can_fence_retired_generations_and_accept_a_fresh_subscription() {
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         crdt
     );
@@ -1094,7 +1094,7 @@ fn can_require_a_snapshot_before_recreating_an_existing_resource(
     let crdt = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let checkpoints = server.synced.checkpoints.clone();
     let generations = server.max_sub_gens.clone();
@@ -1117,7 +1117,7 @@ fn can_require_a_snapshot_before_recreating_an_existing_resource(
             server
                 .synced
                 .crdt
-                .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                 .unwrap(),
             crdt
         );
@@ -1172,7 +1172,7 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
     let synced = &server.synced;
     let baseline = synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let state_bytes = synced.crdt.logical_state_bytes();
     let history = synced.history.clone();
@@ -1208,7 +1208,7 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
     assert_eq!(
         synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         baseline
     );

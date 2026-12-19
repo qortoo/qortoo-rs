@@ -209,7 +209,7 @@ it.
 the datatype's lock, and applies the operation to the CRDT. The operation and an action that
 would undo it are recorded, and the value is returned. When the enclosing local transaction
 commits, the recorded transaction is queued for the backend; when it rolls back, the recorded
-undo actions restore the previous state.
+rollback actions restore the previous state.
 
 ```mermaid
 sequenceDiagram
@@ -222,10 +222,10 @@ sequenceDiagram
     TX->>TX: check write access, open or join a local transaction
     TX->>MUT: take the lock
     MUT->>CRDT: apply the operation
-    CRDT-->>MUT: new value + undo action
+    CRDT-->>MUT: new value + rollback action
     MUT-->>TX: record both, advance progress
     TX-->>App: return the value
-    Note over TX,MUT: on local transaction commit: queue the transaction<br/>on local transaction abort: run the undo actions
+    Note over TX,MUT: on local transaction commit: queue the transaction<br/>on local transaction abort: run the rollback actions
 ```
 
 **A local read.** A read takes the lock for shared access, copies what it needs, and returns.
@@ -269,7 +269,7 @@ disable — is decided by the recovery action for that error, defined in
 
 **One state with two writers, rather than layers that wrap each other.** Synchronization has
 to apply remote transactions to the same value local writes act on, and it must do so without
-opening a user transaction, checking write access, or recording undo actions — none of which
+opening a user transaction, checking write access, or recording rollback actions — none of which
 apply to a change that already happened elsewhere. Giving the wired layer its own reference to
 the mutable state keeps the sync path out of the transaction machinery while still leaving one
 CRDT value per datatype. The wired path shares only the local transaction admission gate, which
@@ -332,7 +332,7 @@ in return.
 - [`docs/client-and-datatype-builder.md`](client-and-datatype-builder.md) — building a client, naming rules, and the datatype builder chain
 - [`docs/core-types.md`](core-types.md) — identities, CRDT ordering keys, and progress counters
 - [`docs/datatype-state.md`](datatype-state.md) — the lifecycle states and the write access each allows
-- [`docs/transaction-and-rollback.md`](transaction-and-rollback.md) — local transaction lifecycle, serialization, and undo actions
+- [`docs/transaction-and-rollback.md`](transaction-and-rollback.md) — local transaction lifecycle, serialization, and rollback actions
 - [`docs/variable.md`](variable.md) — the LWW `Variable` datatype
 - [`docs/connectivity.md`](connectivity.md) — the backend interface and the bundled backends
 - [`docs/event-loop.md`](event-loop.md) — event priorities, channels, and retry behavior

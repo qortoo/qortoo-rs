@@ -16,30 +16,48 @@ const LOGICAL_OVERHEAD_BYTES: u64 = 42;
 pub(super) struct TimedNode {
     pub(super) ts: Timestamp,
     pub(super) v: Option<Arc<[u8]>>,
-    // Set only from verified server acceptance of this exact deletion.
+    // Verified deletion sequence. Map tracks the winning deletion, while
+    // List retains the highest accepted sequence for a permanently deleted ID.
     pub(super) tombstone_sseq: Option<u64>,
 }
 
 impl TimedNode {
+    pub(super) fn live(ts: Timestamp, value: Arc<[u8]>) -> Self {
+        Self {
+            ts,
+            v: Some(value),
+            tombstone_sseq: None,
+        }
+    }
+
+    pub(super) fn tombstone(ts: Timestamp, sseq: Option<u64>) -> Self {
+        Self {
+            ts,
+            v: None,
+            tombstone_sseq: sseq,
+        }
+    }
+
+    pub(super) fn value_len(&self) -> usize {
+        self.v.as_ref().map_or(0, |value| value.len())
+    }
+
     pub(super) fn logical_bytes(&self) -> Option<u64> {
-        Self::logical_bytes_for(self.v.as_ref().map_or(0, |value| value.len()))
+        Self::logical_bytes_for(self.value_len())
     }
 
     pub(super) fn logical_bytes_for(value_len: usize) -> Option<u64> {
         LOGICAL_OVERHEAD_BYTES.checked_add(value_len as u64)
     }
 
-    pub(super) fn acknowledge_remove(&mut self, timestamp: &Timestamp, sseq: u64) {
-        if self.v.is_none() && self.ts == *timestamp && self.tombstone_sseq.is_none() {
+    pub(super) fn acknowledge_remove(&mut self, ts: &Timestamp, sseq: u64) {
+        if self.v.is_none() && self.ts == *ts && self.tombstone_sseq.is_none() {
             self.tombstone_sseq = Some(sseq);
         }
     }
 
-    pub(super) fn validate_local_timestamp(
-        &self,
-        timestamp: &Timestamp,
-    ) -> Result<(), DatatypeError> {
-        if timestamp <= &self.ts {
+    pub(super) fn validate_local_timestamp(&self, ts: &Timestamp) -> Result<(), DatatypeError> {
+        if ts <= &self.ts {
             return Err(
                 InternalReason::ExecuteOperation(msg::LOCAL_TIMESTAMP_NOT_ADVANCED.into())
                     .into_error(),

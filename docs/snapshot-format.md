@@ -163,7 +163,7 @@ additional heap memory. See
 Readers reject truncated fields, inconsistent lengths, malformed codec data, invalid domain
 values, and excess input. Unknown revisions or kinds are unsupported; a known kind that
 differs from the target CRDT is invalid. Decoding builds and validates a candidate before
-`Crdt::deserialize` replaces the existing state. A failed decode leaves that state intact.
+`Crdt::restore_snapshot` replaces the existing state. A failed decode leaves that state intact.
 
 ## Implementation and format checks
 

@@ -24,12 +24,12 @@ transaction reaches other clients — see [`docs/event-loop.md`](event-loop.md) 
 A datatype has at most one open local transaction at a time. Operations accumulate into the
 pending transaction as they succeed, each paired with the action that would undo it. Finishing
 the local transaction resolves both: a commit hands the pending transaction to the push buffer
-and throws the undo actions away, while a rollback runs the undo actions and throws the pending
+and throws the rollback actions away, while a rollback runs the rollback actions and throws the pending
 transaction away.
 
-Local rollback is by recorded inverse, not by snapshot. Local transaction admission does not
-copy the CRDT value, and nothing about undoing is ever serialized — a rollback action exists only on the client that
-created it, and only until its local transaction closes.
+Each local write records its inverse. This avoids copying the CRDT when a transaction
+starts. Rollback actions stay in memory on the replica applying the change and never travel
+with the operation. The client discards its local rollback records when the transaction closes.
 
 ## Rules and Guarantees
 
@@ -212,11 +212,11 @@ failed one would have used. Committing a transaction advances the transaction se
 however many operations it contained; each successful operation advances the logical clock.
 
 **Save point.** The counters and lifecycle state are captured when the first operation of a
-local transaction is recorded, rather than when the transaction is requested. An undo restores
+local transaction is recorded, rather than when the transaction is requested. A rollback restores
 exactly that snapshot, so a datatype that rolls back is indistinguishable from one where the
 local transaction never began.
 
-**Undo order.** Rollback actions are applied in reverse of the order their operations were
+**Rollback order.** Rollback actions are applied in reverse of the order their operations were
 applied, so an operation is undone before anything it depended on.
 
 **Enqueue.** A committed transaction is enqueued for synchronization only if it originated on
@@ -239,7 +239,7 @@ spanning two datatypes.
 ## Behavior
 
 **A standalone write.** `counter.increase_by(1)` starts a local transaction, applies the
-operation to the CRDT, records the operation and its undo action, advances the counters, and
+operation to the CRDT, records the operation and its rollback action, advances the counters, and
 attempts to enqueue the recorded transaction holding that one operation. Only after local
 commit succeeds does the write return the new value; a commit rejection rolls it back and
 returns an error.
@@ -253,11 +253,11 @@ one transaction with one sequence number.
 ```mermaid
 stateDiagram-v2
     [*] --> Open: first write in the local transaction
-    Open --> Open: further writes append<br/>operation + undo action
+    Open --> Open: further writes append<br/>operation + rollback action
     Open --> Committed: closure succeeded<br/>and enqueue succeeded
     Open --> Aborted: closure returned an error,<br/>panic unwound, or enqueue failed
-    Committed --> [*]: discard the undo actions
-    Aborted --> [*]: run the undo actions in reverse,<br/>restore the save point
+    Committed --> [*]: discard the rollback actions
+    Aborted --> [*]: run the rollback actions in reverse,<br/>restore the save point
 ```
 
 **An explicit transaction that aborts.** The closure returns an error after two successful
@@ -267,13 +267,13 @@ closure ran, and the call reports the error.
 
 **An operation that fails mid-transaction.** A write inside the closure returns an error — an
 invalid value, or a state that does not permit writes. That operation applied nothing, so no
-undo action is recorded for it and the counters do not advance. The closure decides whether the
+rollback action is recorded for it and the counters do not advance. The closure decides whether the
 local transaction continues: if it propagates the error, the transaction rolls back and the
 earlier writes are undone; if it handles the error and returns success, the transaction commits
 with the operations that did succeed.
 
 **A commit that fails to enqueue.** The closure returned success, but the push buffer rejects
-the transaction. The transaction is restored so its undo actions still match, the local
+the transaction. The transaction is restored so its rollback actions still match, the local
 transaction rolls back, and the owning standalone write or explicit transaction returns
 the enqueue error. The error handler receives one additional notification. Results observed
 inside the callback remain tentative until its enclosing transaction commits.
@@ -310,7 +310,7 @@ flowchart TD
     E --> F["Create TransactionGuard<br/>finished = false"]:::other
     F --> G["with_local_transaction()<br/>Started: execute action"]:::td
     G --> H{"Standalone write<br/>or explicit transaction?"}:::other
-    H -- Standalone --> I["execute_local_operation()<br/>Hold mutable.write for value change,<br/>pending operations, undo records, counters"]:::md
+    H -- Standalone --> I["execute_local_operation()<br/>Hold mutable.write for value change,<br/>pending operations, rollback records, counters"]:::md
     H -- Explicit --> J["do_transaction(): execute callback<br/>Keep tx_mutex; acquire mutable<br/>only for individual state access"]:::td
     I --> K["Release mutable.write<br/>Owner commits or rolls back"]:::td
     J --> K
@@ -401,13 +401,13 @@ flowchart TD
 
 ## Rationale
 
-**Undo is recorded, not snapshotted.** Keeping a copy of the CRDT value before each local
+**Rollback uses recorded actions.** Keeping a copy of the CRDT value before each local
 transaction would cost memory proportional to the value rather than to the change. For a
 datatype that is mostly read and rarely rolled back, that cost is paid on every write. Recording one action per
 applied operation costs only what the local transaction actually changed.
 
-**Undo actions never reach the wire.** A rollback is a local decision about work that no other
-client ever saw. Putting undo information into the operation would grow every message with data
+**Rollback actions never reach the wire.** A rollback is a local decision about work that no other
+client ever saw. Putting rollback information into the operation would grow every message with data
 only the originating client can use, and would let a peer replay a rollback that means nothing
 in its own history.
 
@@ -426,38 +426,45 @@ releases its mutable-state lock before transaction cleanup takes it again to com
 begins.** A local transaction that finishes without applying anything has nothing to restore,
 and capturing at admission would make every empty transaction carry a snapshot it never uses.
 
-**Each CRDT owns its own action type.** The top-level rollback action has one variant per CRDT
-rather than one per operation, and only the CRDT wrapper matches an action family to a CRDT
-instance. Adding a datatype adds one variant and touches no existing rollback code.
+**Each CRDT owns its rollback action type.** Counter, Variable, Map and the internal List implement
+`OperationExecutor`. `apply_local` returns `LocalOperationOutcome<Self::Rollback>` on success.
+`apply_remote` returns an optional `Self::Rollback`. The same implementation accepts
+that type in `apply_rollback`. The `Crdt` enum wraps concrete actions in
+`RollbackAction` for storage and checks the variant when dispatching rollback.
 
 **Some operations restore rather than invert.** An increment can be undone by adding its
 inverse, but a last-writer-wins assignment cannot: the new value carries no trace of what it
-replaced. Those operations capture the previous state in their undo action instead. Both shapes
+replaced. Those operations capture the previous state in their rollback action instead. Both shapes
 satisfy the same rule — the action restores what the operation changed — so the local
 transaction logic does not need to know which shape it holds. See
 [`docs/variable.md`](variable.md).
 
 ## Extending: adding a local operation
 
-A new local operation has to implement two halves that fit together, at the concrete CRDT
-level:
+Implement the three methods of `OperationExecutor` on the concrete CRDT.
 
-1. **Local execution** locates its target once, captures whatever the undo needs, applies the
-   change, and returns both the caller-facing value and the undo action.
-2. **Undo application** restores what that operation changed.
+1. Local execution returns the caller-facing result and a rollback action for an applied
+   change. A no-op returns only its result. Errors must leave the state untouched.
+2. Remote execution applies the datatype's conflict rules. Return a rollback action when
+   state changes, including changes to deletion metadata alone.
+3. Rollback restores the previous state. Callers replay actions in reverse order.
 
-An error from local execution must leave the CRDT untouched, because a failed operation records
-no undo action and nothing will be run to clean up after it. Remote execution is a separate
-path: it applies an operation that already happened elsewhere and never produces an undo action,
-because a remote transaction is never rolled back locally.
+Transaction boundaries belong to `Crdt`. The server uses one rollback log per Push batch
+and stages its clock separately. On the receiving client, the internal List applies
+one remote transaction atomically because later operations can refer to elements
+created earlier in the same transaction. A failure restores the List and leaves the
+clock at its previous value. Counter, Variable and Map retain their existing
+per-operation progress on a failed remote transaction.
 
 ## Code Map
 
 | Concern | Location |
 |---------|----------|
-| `TxRecord` — pending transaction, undo actions, and the save point | `src/datatypes/tx_record.rs` |
+| `OperationExecutor` and local outcomes | `src/datatypes/crdts/execution.rs` |
+| Operation dispatch and remote batches | `src/datatypes/crdts/crdt.rs` |
+| `TxRecord` — pending transaction, rollback actions, and the save point | `src/datatypes/tx_record.rs` |
 | Applying an operation, recording it, and advancing the counters | `src/datatypes/mutable.rs` (`execute_local_operation`) |
-| Closing a local transaction: enqueue on commit, undo on abort | `src/datatypes/mutable.rs` (`end_transaction`, `do_rollback`) |
+| Closing a local transaction: enqueue on commit, roll back on abort | `src/datatypes/mutable.rs` (`end_transaction`, `do_rollback`) |
 | Opening and joining local transactions, waiting for a local transaction held elsewhere | `src/datatypes/transactional.rs` (`begin_transaction`, `execute_local_operation_as_tx`, `do_transaction`) |
 | Success handling for owned or joined local work, cleanup, and active-context ownership | `src/datatypes/transactional.rs` (`with_local_transaction`, `TransactionGuard`) |
 | Shared mutable-state boundary and the effects gate held through dispatch and follow-up work | `src/datatypes/core.rs` (`prepare_state_effects`, `StateEffectsGuard`) |
@@ -465,7 +472,7 @@ because a remote transaction is never rolled back locally.
 | The public `transaction(tag, closure)` entry point | `src/datatypes/counter.rs`, `src/datatypes/variable.rs` |
 | Sequence checks and capacity limits on enqueue | `src/datatypes/push_buffer.rs` |
 | Response checkpoint validation and reclamation after successful application | `src/datatypes/pull_handler.rs` (`validate_checkpoint`, `apply`) |
-| Undo action families and the wrapper that routes them | `src/datatypes/crdts/` |
+| Rollback action families and the wrapper that routes them | `src/datatypes/crdts/` |
 | Counter arithmetic and its inverse | `src/datatypes/crdts/counter_crdt.rs` |
 
 | Verified by | Tests |
@@ -476,9 +483,9 @@ because a remote transaction is never rolled back locally.
 | A standalone local transaction excludes competing writes and transactions until commit | `can_hold_standalone_transaction_until_commit_before_admitting_waiters` in `src/datatypes/transactional.rs` |
 | Commit, callback error, panic, and enqueue rejection finish cleanup before the next write | `can_finish_transaction_cleanup_before_releasing_waiters` in `src/datatypes/transactional.rs` |
 | An invalid standalone operation releases its mutable-state lock and transaction guard | `can_release_standalone_locks_after_operation_failure` in `src/datatypes/transactional.rs` |
-| Operations and undo actions accumulate and are taken together | `can_record_and_take_rollback_actions` in `src/datatypes/tx_record.rs` |
+| Operations and rollback actions accumulate and are taken together | `can_record_and_take_rollback_actions` in `src/datatypes/tx_record.rs` |
 | A failed operation leaves the local transaction and counters unchanged | `can_preserve_transaction_state_when_operation_execution_fails` in `src/datatypes/mutable.rs` |
-| Undo actions live exactly as long as their local transaction | `can_manage_rollback_action_lifetimes` in `src/datatypes/mutable.rs` |
+| Rollback actions live exactly as long as their local transaction | `can_manage_rollback_action_lifetimes` in `src/datatypes/mutable.rs` |
 | Capacity and sequence rejections return errors, restore state, and permit subsequent writes | `can_return_commit_failure_and_resume_writes` in `src/datatypes/transactional.rs` |
 | Propagated operation errors roll back; handled errors permit earlier writes to commit | `can_resolve_transaction_after_operation_error` in `src/datatypes/transactional.rs` |
 | An empty transaction succeeds without adding a batch | `can_finish_empty_transaction_without_enqueue` in `src/datatypes/transactional.rs` |
@@ -490,8 +497,8 @@ because a remote transaction is never rolled back locally.
 | Another thread reads tentative state and joins writes with the callback context before rollback | `can_read_uncommitted_values_and_join_callback_writes_from_another_thread` in `src/datatypes/transactional.rs` |
 | Sync on the owner thread is rejected through both callback and original handles | `can_reject_sync_on_the_local_transaction_owner_thread`, `can_reject_sync_from_both_handles_inside_a_transaction_callback` in `src/datatypes/transactional.rs` |
 | Sync from another thread exchanges during the callback and completes after rollback | `can_complete_sync_from_another_thread_after_local_rollback` in `src/datatypes/transactional.rs` |
-| Counter undo, including the self-inverse extreme | `can_return_and_apply_a_counter_rollback_action` in `src/datatypes/crdts/tests/counter_crdt.rs` |
-| Restore-shaped undo is routed to the right CRDT | `can_dispatch_local_variable_execution_and_rollback` in `src/datatypes/crdts/tests/crdt.rs` |
+| Counter rollback, including the self-inverse extreme | `can_return_and_apply_a_counter_rollback_action` in `src/datatypes/crdts/tests/counter_crdt.rs` |
+| The correct CRDT restores the previous state | `can_dispatch_local_variable_execution_and_rollback` in `src/datatypes/crdts/tests/crdt.rs` |
 | Restoring the save point returns the counters exactly | `can_next_rollback_compare_operation_ids` in `src/types/operation_id.rs` |
 | Buffered transactions survive an unsubscribe | `can_unsubscribe_with_pending_transactions` in `src/datatypes/datatype.rs` |
 
@@ -506,7 +513,7 @@ and previous-value conversion under the same mutable write lock as execution.
 - [`docs/architecture.md`](architecture.md) — where the transactional layer sits and what it shares with synchronization
 - [`docs/core-types.md`](core-types.md) — the logical clock and transaction sequence the counters carry
 - [`docs/datatype-state.md`](datatype-state.md) — the lifecycle states that permit or refuse writes
-- [`docs/variable.md`](variable.md) — the restore-shaped undo and why assignment is not invertible
+- [`docs/variable.md`](variable.md) — state restoration during rollback and why assignment is not invertible
 - [`docs/error-handling.md`](error-handling.md) — recovery actions, including the one that undoes a transaction
 - [`docs/handler-system.md`](handler-system.md) — how a commit failure reaches the application
 - [`docs/connectivity.md`](connectivity.md) — what happens to a transaction after it is enqueued

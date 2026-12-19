@@ -106,8 +106,8 @@ readonly client is refused as `NotWritable` before anything is applied; the same
 reported by the server arrives as a routed error and disables the datatype.
 
 Snapshot errors identify the operation in `DatatypeError` and preserve the cause in
-`SnapshotErrorReason`. Internal codecs return the reason. `Crdt::serialize` and
-`Crdt::deserialize` attach encoding or decoding context. Decoding validates a complete
+`SnapshotErrorReason`. Internal codecs return the reason. `Crdt::encode_snapshot` and
+`Crdt::restore_snapshot` attach encoding or decoding context. Decoding validates a complete
 candidate before replacing the current state.
 
 | Reason | Meaning |
@@ -310,8 +310,8 @@ attempt count; a disabled datatype refuses further sync requests. See
 
 **The commit path.** Undoing a transaction never travels through the event loop, because the
 thread that committed is still the one that has to undo it. When enqueuing a committed
-transaction fails, the pending transaction is restored so its undo actions still match, the
-undo is applied before the owning standalone write or explicit transaction returns the enqueue
+transaction fails, the pending transaction is restored so its rollback actions still match, the
+rollback runs before the owning standalone write or explicit transaction returns the enqueue
 error. The handler receives one additional notification.
 
 **Creation-site routing.** An internal error erases its cause into a message. A cause that

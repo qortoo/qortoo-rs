@@ -82,13 +82,7 @@ required check every modification passes through; it is not required when a fres
 applies its starting snapshot, since a legitimate initial state is exactly the case the
 reservation exists for.
 
-**An element identity adds an exact position within one change, distinct from precedence.** A
-single change can produce more than one addressable element, and every element it produces
-shares that change's timestamp — so exact identity needs one more part, a value distinguishing
-elements produced together, compared only after the timestamp compares equal. Conflict
-resolution compares timestamps; looking up or referencing one particular element compares full
-element identities. Keeping the two separate means a distinguishing value can never quietly
-change which change wins a conflict.
+**An element ID pairs a timestamp with an ordinal.** All elements created by one insert share its timestamp. The ordinal records each element’s zero-based position in that insert and stays fixed as the list changes. `ElementId` compares timestamps first and uses the ordinal to break ties. Conflict resolution compares only timestamps.
 
 **List operations address elements by identity.** An internal List insert body carries
 an optional predecessor ID and an ordered batch of values. On the originating replica,
@@ -99,11 +93,35 @@ body through an `Arc`, including the batch's backing buffer. Each JSON value has
 shared storage so retaining one value does not keep the whole batch alive. These
 internal bodies do not expose a public List API.
 
-The internal List stores physical order separately from the ID-to-node index. Visible
-positions skip deleted nodes, but an incoming insert can still reference a retained
-tombstone. Starting just after the predecessor, the List skips nodes with a newer
+The internal List stores nodes in an arena and maps each element ID to a slot.
+Previous and next links define the sequence, including tombstones. Slot numbers
+are local to a replica and may differ across replicas with identical content.
+Looking up a predecessor by ID takes constant time on average. A position lookup
+walks from the nearer visible end and skips tombstones. This can take linear
+time even when every element is visible.
+
+An incoming insert can still reference a retained tombstone. Starting just after
+the predecessor, the List skips nodes with a newer
 creation timestamp, then inserts the batch in input order. Each element receives the
-operation timestamp and a zero-based delimiter. Later value changes do not move it.
+operation timestamp and a zero-based ordinal. Later value changes do not move it.
+
+A List update addresses the original IDs even if a concurrent insert has separated
+them. Among updates to a live element, the greatest timestamp wins. Removal wins
+over any update and permanently hides the element. Repeated removals keep the
+greatest deletion timestamp and the greatest accepted deletion sequence independently.
+Only the first removal reduces the visible length.
+
+Insert and update bodies accept only `JsonBytes`. Construction checks for exactly
+one UTF-8 JSON value and preserves the original shared bytes. Prepare these values
+before taking the write lock. The List executor checks targets against the current
+state without parsing the JSON again. A missing
+or repeated ID rejects the batch. An update to a retained tombstone leaves that ID
+unchanged and still applies to eligible live targets. Rollback restores the previous
+nodes, including deletion metadata, along with the live count and logical size.
+For an insert, rollback records the first element ID and the batch length.
+Reversing later edits first makes the batch contiguous again. The List unlinks
+the batch, removes its IDs from the index, and reuses the vacant slots on later
+inserts. A regular remove keeps the tombstone in its slot.
 
 **A client's own progress is mutable state; a timestamp is the immutable value taken from it.**
 A client's position advances as it works: its logical clock value moves forward after every
@@ -153,9 +171,7 @@ the incoming operations carry, so it never falls behind what it has now seen.
 logical clock value, whether by a bug or by malformed input. Assembling its timestamp refuses
 it immediately, before it reaches any CRDT, on both the local and the remote path alike.
 
-**Two elements from one change.** A single change produces two elements. Both receive the same
-timestamp; each receives a different distinguishing value, so the two remain individually
-addressable even though neither can be ranked ahead of the other by precedence alone.
+**Two elements from one change.** Inserting two elements gives them the same timestamp and ordinals 0 and 1. A later update can address either element by its ID.
 
 **A transaction of several operations.** A client commits one transaction containing three
 operations. Its transaction counter advances once, while its logical clock advances three
@@ -170,10 +186,7 @@ in response are used to move its record of the backend's overall progress forwar
 
 ## Rationale
 
-**One type carries one comparison meaning.** A timestamp answers "which of two changes wins."
-An element identity answers "which exact element is this." Keeping the two as separate types
-means a distinguishing value literally cannot participate in deciding a conflict, because it is
-not part of the type that conflict resolution compares.
+**One type carries one comparison meaning.** `Timestamp` determines which change wins a conflict. `ElementId` identifies the exact element a change targets. Keeping the ordinal in `ElementId` prevents it from affecting conflict resolution.
 
 **Logical time, not wall-clock time.** A logical clock gives every replica a deterministic
 sense of "before" and "after" without requiring synchronized physical clocks anywhere, which a
@@ -212,7 +225,7 @@ would force one of those two questions to be answered approximately.
 | `OperationId`, its advance methods, and its transaction-boundary logic | `src/types/operation_id.rs` |
 | `CheckPoint` and merging two of them | `src/types/checkpoint.rs` |
 | Where a local timestamp is assembled and the local clock advances | `src/datatypes/mutable.rs` (`execute_local_operation`) |
-| Where remote timestamps are assembled and the receiving clock absorbs them | `src/datatypes/crdts/crdt.rs` (`Crdt::execute_remote_transaction`) |
+| Where remote timestamps are assembled and the receiving clock absorbs them | `src/datatypes/crdts/crdt.rs` (`Crdt::apply_remote_operations`) |
 
 | Verified by | Tests |
 |-------------|-------|
@@ -221,7 +234,7 @@ would force one of those two questions to be answered approximately.
 | The initial timestamp is older than any real one | `can_create_an_initial_timestamp_older_than_real_operations` in `src/types/timestamp.rs` |
 | A timestamp is assembled from an operation and its origin | `can_create_an_operation_context_with_an_origin_cuid` in `src/types/operation_context.rs` |
 | A zero clock value is refused for a real modification | `can_reject_a_modification_operation_with_zero_lamport` in `src/types/operation_context.rs` |
-| Element identities with equal timestamps still compare unequal, and order by timestamp then distinguishing value | `can_compare_exact_element_identity`, `can_order_element_ids_by_timestamp_then_delimiter` in `src/types/element_id.rs` |
+| Element IDs sort by timestamp, then by ordinal | `can_compare_exact_element_identity`, `can_order_element_ids_by_timestamp_then_ordinal` in `src/types/element_id.rs` |
 | A client's own clock advances only on success, and rollback restores it exactly | `can_next_rollback_compare_operation_ids` in `src/types/operation_id.rs` |
 | A transaction advances the transaction counter once regardless of operation count | `can_preserve_transaction_state_when_operation_execution_fails` in `src/datatypes/mutable.rs` |
 | Merging two checkpoints keeps the greater of each field | `can_use_checkpoint` in `src/types/checkpoint.rs` |

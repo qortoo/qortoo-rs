@@ -262,8 +262,8 @@ mod tests_push_handlers {
     use crate::{
         Client, DataType, Datatype, DatatypeState, SnapshotLimits,
         datatypes::{
-            Crdt, NextSyncAction, common::new_attribute, mutable::MutableDatatype,
-            pull_handler::PullHandler, push_buffer::PushBuffer,
+            Crdt, NextSyncAction, OperationExecutor, common::new_attribute,
+            mutable::MutableDatatype, pull_handler::PullHandler, push_buffer::PushBuffer,
         },
         operations::{Operation, transaction::Transaction},
         types::{
@@ -583,7 +583,7 @@ mod tests_push_handlers {
             .unwrap();
         let pending_bytes = mutable
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         let mut server_clock = mutable.op_id.lamport;
         let accepted = remote_tx(
@@ -593,17 +593,17 @@ mod tests_push_handlers {
             Operation::new_map_remove("zz".into()),
         );
         server
-            .execute_remote_transaction(&accepted, &mut server_clock)
+            .apply_remote_transaction(&accepted, &mut server_clock)
             .unwrap();
         let bytes = server
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         let later = remote_tx(&writer, 5, 12, Operation::new_map_remove("zzz".into()));
         server
-            .execute_remote_transaction(&later, &mut server_clock)
+            .apply_remote_transaction(&later, &mut server_clock)
             .unwrap();
         let beyond_head = server
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         let previous_id = mutable.op_id.clone();
         let previous_duid = mutable.attr.get_duid();
@@ -719,7 +719,7 @@ mod tests_push_handlers {
         );
         let empty = mutable
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         mutable
             .execute_remote_transaction(&remote_tx(
@@ -731,7 +731,7 @@ mod tests_push_handlers {
             .unwrap();
         let deleted = mutable
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         for (clock, bytes) in [(0, deleted), (1, empty.clone())] {
             let mut pack = response(&mutable, CheckPoint::default());
@@ -823,9 +823,7 @@ mod tests_push_handlers {
         // Start at a checkpoint with a tombstone that has no recorded server sequence.
         mutable
             .crdt
-            .execute_remote_operation(
-                &OperationContext::try_new(&prefix.operations[0], &writer, None).unwrap(),
-            )
+            .apply_remote(&OperationContext::try_new(&prefix.operations[0], &writer, None).unwrap())
             .unwrap();
         mutable.checkpoint = CheckPoint::new(1, 0);
         let mut pack = response(&mutable, CheckPoint::new(5, 0));
@@ -861,7 +859,12 @@ mod tests_push_handlers {
         let writer = Cuid::new();
         pack.transactions = sequences
             .iter()
-            .map(|&sseq| remote_tx(&writer, sseq, 1, Operation::new_counter_increase(10)))
+            .zip(1_u64..)
+            .map(|(&sseq, cseq)| {
+                let mut tx = remote_tx(&writer, sseq, 1, Operation::new_counter_increase(10));
+                Arc::make_mut(&mut tx).cseq = cseq;
+                tx
+            })
             .collect();
         let err = apply_pull(&pack, &mut mutable, 3).unwrap_err();
         let expected = if sequences.len() == 1 {
