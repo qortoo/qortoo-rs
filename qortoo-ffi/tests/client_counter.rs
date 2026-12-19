@@ -14,7 +14,7 @@ use qortoo_ffi::{
     qortoo_client_get_collection, qortoo_client_new, qortoo_client_unsubscribe_datatype,
     qortoo_counter_as_datatype, qortoo_counter_create, qortoo_counter_free,
     qortoo_counter_get_value, qortoo_counter_increase, qortoo_counter_increase_by,
-    qortoo_counter_subscribe, qortoo_counter_subscribe_or_create, qortoo_datatype_delete,
+    qortoo_counter_subscribe, qortoo_counter_subscribe_or_create, qortoo_datatype_destroy,
     qortoo_datatype_get_client_version, qortoo_datatype_get_key,
     qortoo_datatype_get_server_version, qortoo_datatype_get_state,
     qortoo_datatype_get_synced_client_version, qortoo_datatype_get_type, qortoo_datatype_sync,
@@ -594,20 +594,20 @@ fn can_free_a_null_counter_safely() {
 }
 
 #[test]
-fn can_report_errors_from_the_shared_delete_entry_point() {
+fn can_report_errors_from_the_shared_destroy_entry_point() {
     let mut err = new_err();
-    unsafe { qortoo_datatype_delete(ptr::null(), &mut err) };
+    unsafe { qortoo_datatype_destroy(ptr::null(), &mut err) };
     assert_err(
         &mut err,
         QORTOO_ERR_INVALID_ARGUMENT,
-        "delete on null handle",
+        "destroy on null handle",
     );
 
     let client = new_client(ptr::null());
     let counter = CounterGuard(unsafe {
         qortoo_counter_create(
             client.0,
-            unique_cstring("delete").as_ptr(),
+            unique_cstring("destroy").as_ptr(),
             null_options(),
             &mut err,
         )
@@ -615,11 +615,11 @@ fn can_report_errors_from_the_shared_delete_entry_point() {
     assert_ok(&mut err, "create counter");
     let datatype = unsafe { qortoo_counter_as_datatype(counter.0) };
 
-    unsafe { qortoo_datatype_delete(datatype, &mut err) };
-    assert_err(&mut err, 206, "delete before subscribing");
+    unsafe { qortoo_datatype_destroy(datatype, &mut err) };
+    assert_err(&mut err, 206, "destroy before subscribing");
     unsafe { qortoo_datatype_sync(datatype, &mut err) };
     assert_ok(&mut err, "sync counter");
-    unsafe { qortoo_datatype_delete(datatype, &mut err) };
+    unsafe { qortoo_datatype_destroy(datatype, &mut err) };
     assert_ok(&mut err, "schedule deletion");
 }
 

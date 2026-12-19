@@ -46,7 +46,7 @@ the last value it held.
 
 **Only the settled state and unresolved intents are pushed.** A datatype offers itself for
 synchronization while it has an unresolved intent — creating, subscribing, subscribing-or-
-creating, unsubscribing, or deleting — or while it holds transactions the backend has not acknowledged.
+creating, unsubscribing, or destroying — or while it holds transactions the backend has not acknowledged.
 A datatype that is settled with nothing outstanding is not pushed.
 
 **Disabling detaches.** A datatype that reaches `Disabled` removes itself from its client's
@@ -60,20 +60,11 @@ datatype in the client's table. It becomes disabled, and detaches, only once the
 acknowledges. With a realtime backend the event loop drives this; with a manual one the caller
 has to synchronize.
 
-Call `Datatype::delete()` or `Client::delete_datatype(key)` to delete an entire
-subscribed datatype from a writable handle. The request sets the handle to `Deleting`,
-which blocks writes. Realtime mode sends the request automatically. In manual mode,
-call `sync()` to send it. The deletion request carries no pending edits.
+Call `Datatype::destroy()` or `Client::destroy_datatype(key)` on a writable subscription to remove the entire datatype from the server. Use `unsubscribe()` to end only the current subscription or `Map::remove(key)` to remove one entry. The destroy request immediately sets the handle to `Destroying`, blocking writes. Realtime mode sends the request automatically. In manual mode, call `sync()` to send it. The request carries no pending edits.
 
-A `Disabled` confirmation detaches the handle and discards its unconfirmed edits from
-the send buffer. After a timeout, the handle remains `Deleting` with its buffer intact
-and can retry the same request. A rejection that leaves the subscription active restores
-`Subscribed` and keeps those edits available for a normal sync.
-Other handles for the deleted datatype become `Disabled` when notified or when they
-next sync. They discard unconfirmed edits from the send buffer and report that the
-datatype was deleted. An old handle still serves its last local value. A fresh build
-creates a new handle. See [Connectivity](connectivity.md#datatype-deletion)
-for the server contract.
+A `Disabled` confirmation detaches the handle and discards its unconfirmed edits from the send buffer. After a timeout, the handle remains `Destroying` with its buffer intact and can retry the same request. A rejection that leaves the subscription active restores `Subscribed` and keeps those edits available for a normal sync.
+
+Other handles for the deleted datatype become `Disabled` when notified or when they next sync. They discard unconfirmed edits from the send buffer and report that the datatype was deleted. An old handle still serves its last local value. A fresh build creates a new handle. See [Connectivity](connectivity.md#datatype-deletion) for the server contract.
 
 **Limits on the guarantees.** A state describes intent, not confirmation: a writable
 pre-subscription state permits writes that the backend may still reject, in which case the
@@ -89,7 +80,7 @@ buffered. See [`docs/error-handling.md`](error-handling.md).
 | `SubscribingOrCreating` | Accepting either outcome | Permitted | Always |
 | `Subscribed` | Attached and exchanging | Permitted | When it holds unacknowledged work |
 | `Unsubscribing` | Asking to detach, waiting for acknowledgement | Refused | Always |
-| `Deleting` | Asking to remove the entire datatype, waiting for confirmation | Refused | Always |
+| `Destroying` | Asking to remove the entire datatype, waiting for confirmation | Refused | Always |
 | `Disabled` | Detached; terminal | Refused | Never |
 
 ## Behavior
@@ -111,9 +102,9 @@ stateDiagram-v2
 
     Subscribed --> Unsubscribing: unsubscribe requested
     Unsubscribing --> Disabled: acknowledged
-    Subscribed --> Deleting: delete requested
-    Deleting --> Subscribed: rejected with subscription active
-    Deleting --> Disabled: deletion confirmed
+    Subscribed --> Destroying: destroy requested
+    Destroying --> Subscribed: rejected with subscription active
+    Destroying --> Disabled: deletion confirmed
     Subscribed --> Disabled: datatype deleted
 
     Creating --> Disabled: rejected

@@ -201,18 +201,18 @@ impl Datatype for TransactionalDatatype {
         Ok(())
     }
 
-    fn delete(&self) -> Result<(), DatatypeError> {
-        self.check_not_transaction_owner(msg::DELETE_ON_TRANSACTION_OWNER)?;
+    fn destroy(&self) -> Result<(), DatatypeError> {
+        self.check_not_transaction_owner(msg::DESTROY_ON_TRANSACTION_OWNER)?;
         if self.core.attr.is_readonly {
             return Err(DatatypeError::ReadonlyViolation);
         }
         let _transaction = self.core.tx_mutex.lock();
         let (result, mut effects) = self.core.prepare_state_effects(|mutable| {
-            if mutable.get_state() == DatatypeState::Deleting {
+            if mutable.get_state() == DatatypeState::Destroying {
                 return Ok(());
             }
-            self.check_subscribed_state(mutable.get_state(), msg::DELETE_OPERATION)?;
-            mutable.set_state(DatatypeState::Deleting);
+            self.check_subscribed_state(mutable.get_state(), msg::DESTROY_OPERATION)?;
+            mutable.set_state(DatatypeState::Destroying);
             Ok(())
         });
         result?;

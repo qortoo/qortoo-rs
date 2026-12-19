@@ -53,12 +53,12 @@ impl<'a> PullHandler<'a> {
 
     fn prepare_response(&mut self) -> Result<Option<NextSyncAction>, DatatypeErrorWithAction> {
         let pulled = self.pulled_ppp;
-        if self.old_state == DatatypeState::Deleting {
-            if self.pushed_ppp.state != DatatypeState::Deleting {
+        if self.old_state == DatatypeState::Destroying {
+            if self.pushed_ppp.state != DatatypeState::Destroying {
                 // Deletion was requested while the previous sync was in flight.
                 return Ok(Some(NextSyncAction::Continue));
             }
-            self.validate_deletion_response()?;
+            self.validate_destroy_response()?;
             return Ok(None);
         }
 
@@ -85,7 +85,7 @@ impl<'a> PullHandler<'a> {
         Ok(None)
     }
 
-    fn validate_deletion_response(&self) -> Result<(), DatatypeErrorWithAction> {
+    fn validate_destroy_response(&self) -> Result<(), DatatypeErrorWithAction> {
         let pulled = self.pulled_ppp;
         let valid_state = matches!(
             (&pulled.error, pulled.state),
@@ -100,13 +100,13 @@ impl<'a> PullHandler<'a> {
             || !pulled.matches_identity(&self.mutable.attr, false)
             || !valid_state
         {
-            return Err(DatatypeError::SyncFailed(msg::INVALID_DELETE_RESPONSE.into()).mapping());
+            return Err(DatatypeError::SyncFailed(msg::INVALID_DESTROY_RESPONSE.into()).mapping());
         }
         Ok(())
     }
 
     fn apply_success_response(&mut self) -> Result<NextSyncAction, DatatypeErrorWithAction> {
-        if self.old_state == DatatypeState::Deleting {
+        if self.old_state == DatatypeState::Destroying {
             self.mutable.disable();
             return Ok(NextSyncAction::Finish);
         }
@@ -149,7 +149,7 @@ impl<'a> PullHandler<'a> {
 
     fn handle_server_error(&mut self, error: &PushPullError) -> DatatypeErrorWithAction {
         let mut error_with_action = error.to_datatype_error().mapping();
-        if self.old_state == DatatypeState::Deleting {
+        if self.old_state == DatatypeState::Destroying {
             if self.pulled_ppp.state == DatatypeState::Subscribed {
                 self.mutable.set_state(DatatypeState::Subscribed);
                 error_with_action.recovery = RecoveryAction::NotifyOnly;
@@ -200,7 +200,7 @@ impl<'a> PullHandler<'a> {
                 Some(DatatypeState::Unsubscribing)
             }
             DatatypeState::Unsubscribing => Some(DatatypeState::Disabled),
-            DatatypeState::Deleting | DatatypeState::Disabled => None,
+            DatatypeState::Destroying | DatatypeState::Disabled => None,
         };
         if Some(new_state) != expected {
             return Err(

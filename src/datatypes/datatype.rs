@@ -127,11 +127,11 @@ pub trait Datatype {
 
     /// Schedules deletion of the entire subscribed datatype.
     ///
-    /// This requires a writable subscription. The deletion request carries no
+    /// This requires a writable subscription. The destroy request carries no
     /// pending edits, and confirmation discards them from the send buffer.
     /// In manual mode, call [`Self::sync`] to confirm deletion. If synchronization
-    /// fails transiently, retry on this handle while it remains `Deleting`.
-    fn delete(&self) -> Result<(), DatatypeError>;
+    /// fails transiently, retry on this handle while it remains [`DatatypeState::Destroying`].
+    fn destroy(&self) -> Result<(), DatatypeError>;
 
     /// Registers a handler at priority `id`, replacing any handler at that priority.
     ///
@@ -193,8 +193,8 @@ where
         self.get_core().unsubscribe()
     }
 
-    fn delete(&self) -> Result<(), DatatypeError> {
-        self.get_core().delete()
+    fn destroy(&self) -> Result<(), DatatypeError> {
+        self.get_core().destroy()
     }
 
     fn set_handler(&self, id: usize, handler: DatatypeHandler) {

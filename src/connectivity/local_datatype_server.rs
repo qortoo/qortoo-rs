@@ -544,7 +544,7 @@ impl LocalDatatypeServer {
         is_realtime: bool,
     ) -> Result<PushPullPack, ConnectivityError> {
         let max_sub_gen = self.max_sub_gens.get(&pushed.cuid).copied();
-        let previous = if pushed.state == DatatypeState::Deleting {
+        let previous = if pushed.state == DatatypeState::Destroying {
             // Deletion checks the existing subscription without staging sync progress.
             None
         } else {
@@ -567,7 +567,7 @@ impl LocalDatatypeServer {
             DatatypeState::Unsubscribing => {
                 self.process_unsubscribing(pushed, &mut pulled, is_realtime)
             }
-            DatatypeState::Deleting => return Ok(self.process_deleting(pushed, pulled)),
+            DatatypeState::Destroying => return Ok(self.process_destroying(pushed, pulled)),
             DatatypeState::Disabled => self.process_disabled(),
         };
         Ok(self.post_process(pushed, pulled, result, previous, max_sub_gen))
@@ -721,7 +721,7 @@ impl LocalDatatypeServer {
     }}
 
     datatype_server_instrument! {
-    fn process_deleting(&self, pushed: &PushPullPack, mut pulled: PushPullPack) -> PushPullPack {
+    fn process_destroying(&self, pushed: &PushPullPack, mut pulled: PushPullPack) -> PushPullPack {
         if !self.is_created() || self.duid != pushed.duid || self.r#type != pushed.r#type {
             return pulled.with_error(PushPullError::ResourceNotFound(pushed.resource_id()));
         }
@@ -737,7 +737,7 @@ impl LocalDatatypeServer {
         pulled.error = if pushed.is_readonly || registration.is_readonly {
             Some(PushPullError::ReadonlyViolation)
         } else if pushed.has_sync_data() || pushed.error.is_some() {
-            Some(PushPullError::ProtocolViolation(msg::DELETE_WITH_DATA.into()))
+            Some(PushPullError::ProtocolViolation(msg::DESTROY_WITH_DATA.into()))
         } else {
             None
         };

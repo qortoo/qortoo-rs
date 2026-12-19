@@ -124,4 +124,4 @@ mod snapshots;
 
 mod gc;
 
-mod deleting;
+mod destroying;

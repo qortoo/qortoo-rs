@@ -51,10 +51,8 @@ ffi-header-check:
 		exit 1; \
 	}
 
-# Every exported qortoo_* symbol is an ABI commitment. This diffs the actual
-# defined global symbols in the built static library against the checked-in
-# allowlist; an unexpected addition or removal means the ABI changed and
-# QORTOO_ABI_VERSION_MAJOR/MINOR (qortoo-ffi/src/version.rs) must move with it.
+# Compare the built static library with the symbol allowlist. For intentional
+# changes, apply the ABI versioning rules in qortoo-ffi/src/version.rs.
 # macOS (Mach-O) prefixes every global symbol with `_`; Linux (ELF) does not —
 # the sub() strips it so both platforms compare against the same list.
 .PHONY: abi-symbols-check
@@ -66,7 +64,7 @@ abi-symbols-check:
 		| sort -u > $$actual; \
 	if ! diff -u qortoo-ffi/abi-symbols.txt $$actual; then \
 		echo "error: exported qortoo_* symbols changed — update qortoo-ffi/abi-symbols.txt" >&2; \
-		echo "       and bump QORTOO_ABI_VERSION_MAJOR/MINOR in qortoo-ffi/src/version.rs" >&2; \
+		echo "       and follow the ABI versioning rules in qortoo-ffi/src/version.rs" >&2; \
 		rm -f $$actual; \
 		exit 1; \
 	fi; \

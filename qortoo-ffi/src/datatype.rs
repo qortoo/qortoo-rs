@@ -429,10 +429,10 @@ pub unsafe extern "C" fn qortoo_datatype_unsubscribe(
 
 /// Schedules deletion of the entire datatype. With manual connectivity, call
 /// `qortoo_datatype_sync` on the same handle to confirm deletion. If sync fails
-/// transiently, retry sync on that handle while the datatype remains Deleting.
+/// transiently, retry sync on that handle while the datatype remains Destroying.
 /// The caller retains ownership of the concrete handle.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qortoo_datatype_delete(
+pub unsafe extern "C" fn qortoo_datatype_destroy(
     datatype: *const QortooDatatype,
     err_out: *mut QortooError,
 ) {
@@ -442,7 +442,7 @@ pub unsafe extern "C" fn qortoo_datatype_delete(
             let Some(shared) = shared_ref(datatype, err_out) else {
                 return;
             };
-            report_datatype_result(shared.delete(), err_out);
+            report_datatype_result(shared.destroy(), err_out);
         })
     }
 }

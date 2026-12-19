@@ -224,13 +224,13 @@ impl Client {
 
     /// Schedules deletion of this client's subscribed datatype identified by `key`.
     ///
-    /// Returns the existing handle. See [`Datatype::delete`](crate::Datatype::delete)
+    /// Returns the existing handle. See [`Datatype::destroy`](crate::Datatype::destroy)
     /// for edit acknowledgement and retry behavior.
-    pub fn delete_datatype(&self, key: &str) -> Result<DatatypeSet, DatatypeError> {
+    pub fn destroy_datatype(&self, key: &str) -> Result<DatatypeSet, DatatypeError> {
         let datatype = self
             .get_datatype(key)
             .ok_or_else(|| DatatypeError::Disallowed(msg::datatype_not_managed(key)))?;
-        datatype.delete()?;
+        datatype.destroy()?;
         Ok(datatype)
     }
 

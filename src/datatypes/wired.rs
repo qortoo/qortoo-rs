@@ -91,7 +91,7 @@ impl WiredDatatype {
     ) -> bool {
         self.with_transaction_gate(|mutable| {
             // A deletion can be queued after the earlier response was classified.
-            if mutable.get_state() == DatatypeState::Deleting {
+            if mutable.get_state() == DatatypeState::Destroying {
                 return false;
             }
             mutable.apply_action(recovery);
@@ -214,7 +214,7 @@ impl MutableDatatype {
         }
         let mut ppp = PushPullPack::with_sub_gen(&self.attr, self.get_state(), self.sub_gen);
 
-        if ppp.state == DatatypeState::Deleting {
+        if ppp.state == DatatypeState::Destroying {
             return Ok(ppp);
         }
 
@@ -241,7 +241,7 @@ impl MutableDatatype {
             || state == DatatypeState::Subscribing
             || state == DatatypeState::SubscribingOrCreating
             || state == DatatypeState::Unsubscribing
-            || state == DatatypeState::Deleting
+            || state == DatatypeState::Destroying
             || self.push_buffer.last_cseq > self.checkpoint.cseq
     }
 }

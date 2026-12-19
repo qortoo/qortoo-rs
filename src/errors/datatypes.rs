@@ -82,7 +82,7 @@ pub(crate) fn deserialize_error(context: &str, message: impl Display) -> Datatyp
 /// Reason a server permanently rejected a datatype operation.
 ///
 /// Carried by [`DatatypeError::ServerRejected`]. New lifecycle operations
-/// (e.g., delete, merge) add variants here without touching `DatatypeError` itself.
+/// (e.g., destroy, merge) add variants here without touching `DatatypeError` itself.
 #[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum ServerRejectReason {

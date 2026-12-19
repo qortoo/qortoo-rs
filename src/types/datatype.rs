@@ -80,7 +80,7 @@ pub enum DatatypeState {
     /// The datatype is scheduled to be unsubscribed from the server (read-only).
     Unsubscribing = 4,
     /// The datatype is scheduled to be deleted from the server (read-only).
-    Deleting = 5,
+    Destroying = 5,
     /// The datatype is neither enabled nor synchronized with the server (read-only).
     Disabled = 6,
 }
