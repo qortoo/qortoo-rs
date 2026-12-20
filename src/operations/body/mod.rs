@@ -12,7 +12,7 @@ mod snapshot;
 mod variable;
 
 pub use counter::CounterIncreaseBody;
-pub use list::{ListInsertBody, ListRemoveBody, ListUpdateBody};
+pub use list::{ListDeleteBody, ListInsertBody, ListUpdateBody};
 pub use map::{MapPutBody, MapRemoveBody};
 pub use snapshot::SnapshotBody;
 pub use variable::VariableSetBody;
@@ -38,8 +38,8 @@ pub enum OperationBody {
     ListInsert(Arc<ListInsertBody>),
     #[display("ListUpdate{_0}")]
     ListUpdate(Arc<ListUpdateBody>),
-    #[display("ListRemove{_0}")]
-    ListRemove(Arc<ListRemoveBody>),
+    #[display("ListDelete{_0}")]
+    ListDelete(Arc<ListDeleteBody>),
     #[display("Snapshot{_0}")]
     Snapshot(SnapshotBody),
 }
@@ -57,7 +57,7 @@ impl OperationBodyProperties for OperationBody {
             OperationBody::VariableSet(body) => body.size(),
             OperationBody::ListInsert(body) => body.size(),
             OperationBody::ListUpdate(body) => body.size(),
-            OperationBody::ListRemove(body) => body.size(),
+            OperationBody::ListDelete(body) => body.size(),
             OperationBody::Snapshot(body) => body.size(),
             OperationBody::MapPut(body) => body.size(),
             OperationBody::MapRemove(body) => body.size(),
@@ -70,7 +70,7 @@ impl OperationBodyProperties for OperationBody {
             OperationBody::VariableSet(body) => body.tombstone_key(),
             OperationBody::ListInsert(body) => body.tombstone_key(),
             OperationBody::ListUpdate(body) => body.tombstone_key(),
-            OperationBody::ListRemove(body) => body.tombstone_key(),
+            OperationBody::ListDelete(body) => body.tombstone_key(),
             OperationBody::Snapshot(body) => body.tombstone_key(),
             OperationBody::MapPut(body) => body.tombstone_key(),
             OperationBody::MapRemove(body) => body.tombstone_key(),

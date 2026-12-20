@@ -52,8 +52,8 @@ Reads share the stored buffers without decoding or copying the JSON. You can pas
 |---|---|---|
 | [Variable](variable.md) | `set` | `QValue` containing the previous value, initially JSON `null` |
 | [Map](map.md) | `put`, `remove` | `Option<QValue>` with `None` for a missing key and `Some` for any stored value, including JSON `null` |
-| [List](list.md) | `update`, `remove` | `QValue` at the requested position before the edit |
-| [List](list.md) | `update_many`, `remove_many` | `Vec<QValue>` in visible order before the edit |
+| [List](list.md) | `update`, `delete` | `QValue` at the requested position before the edit |
+| [List](list.md) | `update_many`, `delete_many` | `Vec<QValue>` in visible order before the edit |
 
 List inserts return `()` because they leave existing values in place. An invalid List position or range produces an error.
 

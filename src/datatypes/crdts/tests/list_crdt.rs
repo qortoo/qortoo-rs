@@ -213,7 +213,7 @@ fn can_update_original_targets_across_a_concurrent_insertion() {
 }
 
 #[test]
-fn can_converge_on_lww_then_remove_wins_in_every_delivery_order() {
+fn can_converge_on_lww_then_delete_wins_in_every_delivery_order() {
     let mut initial = ListCrdt::default();
     let ts = timestamp(1, 1);
     apply(&mut initial, &ts, None, &["0", "1"]).unwrap();
@@ -223,12 +223,12 @@ fn can_converge_on_lww_then_remove_wins_in_every_delivery_order() {
         (timestamp(2, 10), update(&[(id.clone(), "3")]), 3),
         (
             timestamp(3, 8),
-            Operation::new_list_remove(vec![id.clone()]),
+            Operation::new_list_delete(vec![id.clone()]),
             4,
         ),
         (
             timestamp(4, 7),
-            Operation::new_list_remove(vec![id.clone()]),
+            Operation::new_list_delete(vec![id.clone()]),
             6,
         ),
     ];
@@ -236,7 +236,7 @@ fn can_converge_on_lww_then_remove_wins_in_every_delivery_order() {
     execute(
         &mut expected,
         &timestamp(3, 8),
-        Operation::new_list_remove(vec![id]),
+        Operation::new_list_delete(vec![id]),
         Some(6),
     )
     .unwrap();
@@ -273,10 +273,10 @@ fn can_skip_deleted_targets_and_reverse_mixed_batches() {
     let id = |i| ElementId::new(&ts, i);
     let insert = apply(&mut list, &ts, None, &["0", "1", "2"]).unwrap();
     let initial = list.clone();
-    let remove = execute(
+    let delete = execute(
         &mut list,
         &timestamp(2, 2),
-        Operation::new_list_remove(vec![id(0), id(2)]),
+        Operation::new_list_delete(vec![id(0), id(2)]),
         Some(4),
     )
     .unwrap()
@@ -296,7 +296,7 @@ fn can_skip_deleted_targets_and_reverse_mixed_batches() {
     let again = execute(
         &mut list,
         &timestamp(3, 4),
-        Operation::new_list_remove(vec![id(1), id(2)]),
+        Operation::new_list_delete(vec![id(1), id(2)]),
         Some(6),
     )
     .unwrap()
@@ -305,7 +305,7 @@ fn can_skip_deleted_targets_and_reverse_mixed_batches() {
     for (action, expected) in [
         (again, edited),
         (edit, deleted),
-        (remove, initial),
+        (delete, initial),
         (insert, ListCrdt::default()),
     ] {
         list.apply_rollback(action).unwrap();
@@ -327,11 +327,11 @@ fn can_reject_invalid_edits_without_applying_earlier_targets() {
     let invalid = "operation requires an existing target with a lower creation Lamport time";
     for (op, expected) in [
         (update(&[]), empty),
-        (Operation::new_list_remove(vec![]), empty),
+        (Operation::new_list_delete(vec![]), empty),
         (update(&[(id(0), "4"), (id(0), "4")]), duplicate),
-        (Operation::new_list_remove(vec![id(0), id(0)]), duplicate),
+        (Operation::new_list_delete(vec![id(0), id(0)]), duplicate),
         (update(&[(id(0), "4"), (id(2), "5")]), invalid),
-        (Operation::new_list_remove(vec![id(0), id(2)]), invalid),
+        (Operation::new_list_delete(vec![id(0), id(2)]), invalid),
     ] {
         assert_execution_error(execute(&mut list, &newer_ts, op, Some(3)), expected);
         assert!(list == before);
@@ -339,9 +339,9 @@ fn can_reject_invalid_edits_without_applying_earlier_targets() {
     let conflict = update(&[(id(0), "4"), (id(1), "99")]);
     assert!(execute(&mut list, &newer_ts, conflict, Some(3)).is_err());
     assert!(list == before);
-    let remove = Operation::new_list_remove(vec![id(0)]);
+    let delete = Operation::new_list_delete(vec![id(0)]);
     assert_execution_error(
-        execute(&mut list, &timestamp(2, 1), remove, Some(3)),
+        execute(&mut list, &timestamp(2, 1), delete, Some(3)),
         invalid,
     );
     assert!(list == before);
@@ -375,7 +375,7 @@ fn can_dispatch_list_writes_return_previous_values_and_roll_back_in_reverse() {
     for (value, original) in values.iter().zip(&initial) {
         assert!(Arc::ptr_eq(value.as_shared(), original.as_shared()));
     }
-    let (previous, remove) = local(&mut crdt, Operation::new_list_remove(vec![id(1)]), 3)
+    let (previous, delete) = local(&mut crdt, Operation::new_list_delete(vec![id(1)]), 3)
         .unwrap()
         .into_parts();
     assert!(matches!(previous,ReturnType::List(values) if values.len()==1 && &*values[0]==b"[4]"));
@@ -385,12 +385,12 @@ fn can_dispatch_list_writes_return_previous_values_and_roll_back_in_reverse() {
         "operation target has already been deleted",
     );
     assert_execution_error(
-        local(&mut crdt, Operation::new_list_remove(vec![id(2)]), 4),
+        local(&mut crdt, Operation::new_list_delete(vec![id(2)]), 4),
         "operation requires an existing target with a lower creation Lamport time",
     );
-    assert!(local(&mut crdt, Operation::new_list_remove(vec![id(0)]), 2).is_err());
+    assert!(local(&mut crdt, Operation::new_list_delete(vec![id(0)]), 2).is_err());
     for (action, expected) in [
-        (remove, &["3"][..]),
+        (delete, &["3"][..]),
         (edit, &["3", "[4]"][..]),
         (insert, &["null", "2"][..]),
     ] {
@@ -421,7 +421,7 @@ fn can_restore_list_and_clock_when_a_remote_transaction_fails() {
     let mut edit = update(&[(id(0), "22")]);
     edit.set_lamport(2);
     tx.push_operation(edit);
-    let mut invalid = Operation::new_list_remove(vec![id(1)]);
+    let mut invalid = Operation::new_list_delete(vec![id(1)]);
     invalid.set_lamport(3);
     tx.push_operation(invalid);
     assert!(crdt.apply_remote_transaction(&tx, &mut clock).is_err());
@@ -451,9 +451,9 @@ fn can_revert_list_operations_across_a_rejected_server_batch() {
     first.push_operation(insert);
     let mut second = Transaction::new(ts.cuid(), 2);
     second.sseq = 2;
-    let mut remove = Operation::new_list_remove(vec![ElementId::new(&ts, 0)]);
-    remove.set_lamport(2);
-    second.push_operation(remove);
+    let mut delete = Operation::new_list_delete(vec![ElementId::new(&ts, 0)]);
+    delete.set_lamport(2);
+    second.push_operation(delete);
     let mut invalid = Operation::new_counter_increase(1);
     invalid.set_lamport(3);
     second.push_operation(invalid);
@@ -481,8 +481,8 @@ fn can_resolve_forward_ranges_from_the_tail_across_tombstones() {
     )
     .unwrap();
     let id = |i| ElementId::new(&ts, i);
-    let remove = Operation::new_list_remove(vec![id(0), id(5), id(8)]);
-    execute(&mut list, &timestamp(2, 2), remove, Some(1)).unwrap();
+    let delete = Operation::new_list_delete(vec![id(0), id(5), id(8)]);
+    execute(&mut list, &timestamp(2, 2), delete, Some(1)).unwrap();
     let ids = [id(1), id(2), id(3), id(4), id(6), id(7)];
     for start in 0..ids.len() {
         assert!(
@@ -558,8 +558,8 @@ fn can_resolve_visible_ranges_and_keep_deleted_predecessors() {
     let a_ts = timestamp(1, 1);
     apply(&mut list, &a_ts, None, &["0", "null", "2", "3", "4"]).unwrap();
     let id = |i| ElementId::new(&a_ts, i);
-    let remove = Operation::new_list_remove(vec![id(0), id(2), id(4)]);
-    execute(&mut list, &timestamp(2, 9), remove, Some(1)).unwrap();
+    let delete = Operation::new_list_delete(vec![id(0), id(2), id(4)]);
+    execute(&mut list, &timestamp(2, 9), delete, Some(1)).unwrap();
     check(&list, &["null", "3"]);
     assert_eq!(list.predecessor_id(0).unwrap(), None);
     assert_eq!(list.predecessor_id(1).unwrap(), Some(&id(1)));
@@ -603,20 +603,20 @@ fn can_rollback_independent_deletion_and_approval_changes() {
     let ts = timestamp(1, 1);
     apply(&mut list, &ts, None, &["null"]).unwrap();
     let id = ElementId::new(&ts, 0);
-    let remove = Operation::new_list_remove(vec![id.clone()]);
+    let delete = Operation::new_list_delete(vec![id.clone()]);
     let before = list.clone();
-    let local = execute(&mut list, &timestamp(1, 8), remove.clone(), None)
+    let local = execute(&mut list, &timestamp(1, 8), delete.clone(), None)
         .unwrap()
         .unwrap();
     assert_eq!(list.nodes.node_by_id(&id).unwrap().tombstone_sseq, None);
     let pending = list.clone();
-    let remote = execute(&mut list, &timestamp(2, 7), remove.clone(), Some(6))
+    let remote = execute(&mut list, &timestamp(2, 7), delete.clone(), Some(6))
         .unwrap()
         .unwrap();
     assert_eq!(list.nodes.node_by_id(&id).unwrap().ts, timestamp(1, 8));
     assert_eq!(list.nodes.node_by_id(&id).unwrap().tombstone_sseq, Some(6));
     let acknowledged = list.clone();
-    let newer = execute(&mut list, &timestamp(3, 9), remove, Some(4))
+    let newer = execute(&mut list, &timestamp(3, 9), delete, Some(4))
         .unwrap()
         .unwrap();
     assert_eq!(list.nodes.node_by_id(&id).unwrap().ts, timestamp(3, 9));
@@ -667,11 +667,11 @@ fn can_resume_list_edits_from_a_snapshot_in_link_order() {
         datatypes::crdts::SnapshotHead,
     };
     let created = timestamp(1, 1);
-    let removed = ElementId::new(&created, 15);
+    let deleted = ElementId::new(&created, 15);
     let last = ElementId::new(&created, 31);
     let mut replay = ListCrdt::default();
     apply(&mut replay, &created, None, &["null"; 32]).unwrap();
-    apply(&mut replay, &timestamp(2, 2), Some(removed.clone()), &["2"]).unwrap();
+    apply(&mut replay, &timestamp(2, 2), Some(deleted.clone()), &["2"]).unwrap();
     execute(
         &mut replay,
         &timestamp(2, 3),
@@ -682,14 +682,14 @@ fn can_resume_list_edits_from_a_snapshot_in_link_order() {
     execute(
         &mut replay,
         &timestamp(3, 5),
-        Operation::new_list_remove(vec![removed.clone()]),
+        Operation::new_list_delete(vec![deleted.clone()]),
         Some(4),
     )
     .unwrap();
     execute(
         &mut replay,
         &timestamp(2, 4),
-        Operation::new_list_remove(vec![removed.clone()]),
+        Operation::new_list_delete(vec![deleted.clone()]),
         Some(5),
     )
     .unwrap();
@@ -698,7 +698,7 @@ fn can_resume_list_edits_from_a_snapshot_in_link_order() {
         lamport: 5,
     });
     let edit = |list: &mut ListCrdt| {
-        apply(list, &timestamp(1, 6), Some(removed.clone()), &["6"]).unwrap();
+        apply(list, &timestamp(1, 6), Some(deleted.clone()), &["6"]).unwrap();
         execute(
             list,
             &timestamp(3, 7),

@@ -29,7 +29,7 @@ Positions start at zero and count visible elements. Insertion accepts any positi
 | `insert(pos, value)` | `insert_many(pos, values)` | `()` |
 | `get(pos)` | `get_many(pos, count)` | `QValue` or `Vec<QValue>` from one local view |
 | `update(pos, value)` | `update_many(pos, values)` | Previous `QValue` or `Vec<QValue>` in visible order |
-| `remove(pos)` | `remove_many(pos, count)` | Removed `QValue` or `Vec<QValue>` in visible order |
+| `delete(pos)` | `delete_many(pos, count)` | Deleted `QValue` or `Vec<QValue>` in visible order |
 
 Use a slice of `serde_json::Value` to mix types. JSON null occupies one position and decodes as `None` with `list.get(pos)?.deserialize::<Option<T>>()?`. A missing position is an error. `to_json()` returns an array of all visible elements.
 
@@ -39,12 +39,12 @@ Inserts and updates accept the same [write inputs](q-value.md#write-inputs). For
 
 Each batch write records one operation. The list validates all inputs and the entire range before applying the edit.
 
-Inside a [transaction](transaction-and-rollback.md), handling a failed call lets earlier successful edits commit. Propagating the error rolls back the entire transaction. A read-only subscription permits local reads and rejects writes. Use `remove` to remove one element and `Datatype::destroy` to delete the whole datatype.
+Inside a [transaction](transaction-and-rollback.md), handling a failed call lets earlier successful edits commit. Propagating the error rolls back the entire transaction. A read-only subscription permits local reads and rejects writes. Use `delete(pos)` for one element and `Datatype::destroy()` for the whole list.
 
 ## Synchronization and storage
 
-A local write resolves positions to [element IDs](core-types.md) while holding the write lock. If another replica inserts between two targets, the original edit still targets those two elements. The greatest logical timestamp wins between competing updates. Removal wins against any update.
+A local write resolves positions to [element IDs](core-types.md) while holding the write lock. If another replica inserts between two targets, the original edit still targets those two elements. The greatest logical timestamp wins between competing updates. Deletion wins against any update.
 
-Removed elements remain as tombstones so delayed insertions can reference them. List currently retains these records even after synchronization. Each retained element contributes 70 metadata bytes to `get_state_bytes()`, plus the original JSON length while visible. [Collection limits](connectivity.md) apply `max_value_bytes` to each inserted or replacement value and `max_state_bytes` to the final transaction state. Key restrictions apply only to Map.
+Deleted elements remain as tombstones so delayed insertions can reference them. List currently retains these records even after synchronization. Each retained element contributes 70 metadata bytes to `get_state_bytes()`, plus the original JSON length while visible. [Collection limits](connectivity.md) apply `max_value_bytes` to each inserted or replacement value and `max_state_bytes` to the final transaction state. Key restrictions apply only to Map.
 
 See [operation complexity](operation-complexity.md#list) for position lookup costs and [snapshot format](snapshot-format.md) for the state transferred to a new subscriber.

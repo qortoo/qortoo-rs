@@ -65,7 +65,7 @@ Replacing or removing an entry returns a shared handle to its previous JSON. A m
 |---|---|---|
 | `len`, `is_empty` | O(1) | O(1) |
 | `get`, `get_many` | O(S + B) | O(S + B) |
-| `remove`, `remove_many` | O(S + B) | O(S + B) |
+| `delete`, `delete_many` | O(S + B) | O(S + B) |
 | `insert`, `insert_many` | O(S + B) | Add the total incoming JSON size |
 | `update`, `update_many` | O(S + B) | Add the total incoming JSON size |
 

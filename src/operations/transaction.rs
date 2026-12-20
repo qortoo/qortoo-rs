@@ -87,7 +87,7 @@ impl Transaction {
                             DataType::List,
                             OperationBody::ListInsert(_)
                                 | OperationBody::ListUpdate(_)
-                                | OperationBody::ListRemove(_)
+                                | OperationBody::ListDelete(_)
                         )
                 )
             })

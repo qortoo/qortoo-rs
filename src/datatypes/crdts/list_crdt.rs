@@ -9,7 +9,7 @@ use crate::{
     DatatypeError, QValue, SnapshotErrorReason,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
-    operations::body::{ListInsertBody, ListRemoveBody, ListUpdateBody, OperationBody},
+    operations::body::{ListDeleteBody, ListInsertBody, ListUpdateBody, OperationBody},
     types::{element_id::ElementId, operation_context::OperationContext, timestamp::Timestamp},
 };
 
@@ -173,7 +173,7 @@ impl ListCrdt {
         match context.body() {
             OperationBody::ListInsert(body) => self.insert(context.timestamp(), body).map(Some),
             OperationBody::ListUpdate(body) => self.update(context, body),
-            OperationBody::ListRemove(body) => self.remove(context, body),
+            OperationBody::ListDelete(body) => self.delete(context, body),
             _ => Err(execution_error(msg::UNSUPPORTED_OPERATION)),
         }
     }
@@ -207,23 +207,23 @@ impl ListCrdt {
         context: &OperationContext<'_>,
         body: &ListUpdateBody,
     ) -> Result<Option<ListRollbackAction>, DatatypeError> {
-        self.update_or_remove(
+        self.update_or_delete(
             context,
             body.entries.iter().map(|(id, value)| (id, Some(value))),
         )
     }
 
-    fn remove(
+    fn delete(
         &mut self,
         context: &OperationContext<'_>,
-        body: &ListRemoveBody,
+        body: &ListDeleteBody,
     ) -> Result<Option<ListRollbackAction>, DatatypeError> {
-        self.update_or_remove(context, body.targets.iter().map(|id| (id, None)))
+        self.update_or_delete(context, body.targets.iter().map(|id| (id, None)))
     }
 
     /// Stage only winning changes. Swapping them into the index reuses the
     /// same buffer for rollback without cloning the previous nodes.
-    fn update_or_remove<'a>(
+    fn update_or_delete<'a>(
         &mut self,
         context: &OperationContext<'_>,
         targets: impl ExactSizeIterator<Item = (&'a ElementId, Option<&'a QValue>)>,
@@ -285,7 +285,7 @@ impl ListCrdt {
             return Ok(Some(TimedNode::live(ts.clone(), value.clone())));
         }
 
-        // Remove wins over every update. Only compare timestamps between
+        // Delete wins over every update. Only compare timestamps between
         // deletions; the highest accepted sseq may come from a different one.
         let mut deletion_ts = ts;
         let mut sseq = context.sseq;
@@ -344,7 +344,7 @@ impl OperationExecutor for ListCrdt {
                     .map(|(id, _)| previous(id))
                     .collect::<Result<_, _>>()?,
             ),
-            OperationBody::ListRemove(body) => ReturnType::List(
+            OperationBody::ListDelete(body) => ReturnType::List(
                 body.targets
                     .iter()
                     .map(previous)

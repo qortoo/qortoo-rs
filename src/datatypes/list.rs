@@ -15,9 +15,9 @@ use crate::{
 
 /// An ordered sequence of JSON values, including JSON null.
 ///
-/// Positions are zero-based and skip removed elements. Each write resolves positions
+/// Positions are zero-based and skip deleted elements. Each write resolves positions
 /// against the current local sequence. Concurrent edits follow element identities
-/// even when positions shift. Removal wins over updates to the same element.
+/// even when positions shift. Deletion wins over updates to the same element.
 ///
 /// Use [`DatatypeBuilder::build_list`](crate::DatatypeBuilder::build_list) to create
 /// a handle. Reads are local and available in every state. Use
@@ -27,7 +27,7 @@ use crate::{
 ///
 /// Writes accept [`IntoQValue`] inputs. Pass an array or slice of serializable values
 /// or a collection of [`crate::QJson`] or [`QValue`] handles for a batch.
-/// Reads, updates and removals return [`QValue`] handles in visible order. Decode
+/// Reads, updates and deletions return [`QValue`] handles in visible order. Decode
 /// them explicitly with [`QValue::deserialize`] or [`QValue::to_value`].
 ///
 /// # Examples
@@ -40,7 +40,7 @@ use crate::{
 /// let list = client.create_datatype("queue").build_list().unwrap();
 /// list.insert_many(0, ["a", "b"]).unwrap();
 /// list.insert(1, qortoo::QJson(b"[1,2]")).unwrap();
-/// assert_eq!(list.remove(1).unwrap().to_value().unwrap(), json!([1, 2]));
+/// assert_eq!(list.delete(1).unwrap().to_value().unwrap(), json!([1, 2]));
 /// assert_eq!(list.update(0, "first").unwrap().to_value().unwrap(), json!("a"));
 /// assert_eq!(list.to_json().unwrap(), json!(["first", "b"]));
 /// ```
@@ -52,21 +52,21 @@ pub struct List {
 
 enum Edit {
     Update(Vec<QValue>),
-    Remove(usize),
+    Delete(usize),
 }
 
 impl Edit {
     fn count(&self) -> usize {
         match self {
             Self::Update(values) => values.len(),
-            Self::Remove(count) => *count,
+            Self::Delete(count) => *count,
         }
     }
 
     fn operation(self, ids: impl Iterator<Item = ElementId>) -> Operation {
         match self {
             Self::Update(values) => Operation::new_list_update(ids.zip(values).collect()),
-            Self::Remove(_) => Operation::new_list_remove(ids.collect()),
+            Self::Delete(_) => Operation::new_list_delete(ids.collect()),
         }
     }
 }
@@ -182,7 +182,7 @@ impl List {
         value: impl IntoQValue,
     ) -> Result<QValue, DatatypeError> {
         Ok(self
-            .update_or_remove(pos, Edit::Update(vec![value.into_q_value()?]))?
+            .update_or_delete(pos, Edit::Update(vec![value.into_q_value()?]))?
             .remove(0))
     }}
 
@@ -197,30 +197,30 @@ impl List {
         pos: usize,
         values: impl IntoIterator<Item: IntoQValue, IntoIter: ExactSizeIterator>,
     ) -> Result<Vec<QValue>, DatatypeError> {
-        self.update_or_remove(pos, Edit::Update(prepare_values(values)?))
+        self.update_or_delete(pos, Edit::Update(prepare_values(values)?))
     }}
 
     datatype_instrument! {
-    /// Removes the element at `pos` and returns the previous value.
+    /// Deletes the element at `pos` and returns the previous value.
     ///
     /// # Errors
     ///
     /// Fails without changing the list for a missing position or a rejected write.
-    pub fn remove(&self, pos: usize) -> Result<QValue, DatatypeError> {
-        Ok(self.update_or_remove(pos, Edit::Remove(1))?.remove(0))
+    pub fn delete(&self, pos: usize) -> Result<QValue, DatatypeError> {
+        Ok(self.update_or_delete(pos, Edit::Delete(1))?.remove(0))
     }}
 
     datatype_instrument! {
-    /// Removes consecutive elements starting at `pos` and returns the previous values in visible order.
+    /// Deletes consecutive elements starting at `pos` and returns the previous values in visible order.
     ///
     /// # Errors
     ///
     /// Fails without changing the list for an empty or out-of-bounds range or a rejected write.
-    pub fn remove_many(&self, pos: usize, count: usize) -> Result<Vec<QValue>, DatatypeError> {
-        self.update_or_remove(pos, Edit::Remove(count))
+    pub fn delete_many(&self, pos: usize, count: usize) -> Result<Vec<QValue>, DatatypeError> {
+        self.update_or_delete(pos, Edit::Delete(count))
     }}
 
-    fn update_or_remove(&self, pos: usize, edit: Edit) -> Result<Vec<QValue>, DatatypeError> {
+    fn update_or_delete(&self, pos: usize, edit: Edit) -> Result<Vec<QValue>, DatatypeError> {
         let result = self
             .datatype
             .with_local_operation_as_tx(self.tx_ctx.clone(), |mutable| {
@@ -298,7 +298,7 @@ mod tests {
                 Err(DatatypeError::ValueConversion(_))
             ));
             assert!(matches!(
-                tx.remove(2),
+                tx.delete(2),
                 Err(DatatypeError::InvalidArgument(_))
             ));
             tx.insert(2, crate::QJson("1e400"))?;
@@ -309,9 +309,9 @@ mod tests {
         assert_eq!(&*before[0], b"2");
         assert_eq!(&*before[1], b"3");
         let result = list.transaction("abort", |tx| {
-            tx.remove(0)?;
+            tx.delete(0)?;
             tx.update(0, crate::QJson("9"))?;
-            tx.remove_many(0, 2)?[1].to_value()?;
+            tx.delete_many(0, 2)?[1].to_value()?;
             Ok(())
         });
         assert!(matches!(result, Err(DatatypeError::TransactionFailed(_))));
@@ -328,6 +328,6 @@ mod tests {
         }
         list.sync().unwrap();
         assert_eq!(list.get_synced_client_version(), 1);
-        assert_eq!(&*list.remove(2).unwrap(), b"1e400");
+        assert_eq!(&*list.delete(2).unwrap(), b"1e400");
     }
 }

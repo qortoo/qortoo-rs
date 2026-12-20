@@ -62,7 +62,7 @@ fn can_address_visible_elements_and_preserve_json_bytes() {
         list.get(0).unwrap().deserialize::<i32>(),
         Err(DatatypeError::ValueConversion(_))
     ));
-    assert_eq!(list.remove(0).unwrap().to_value().unwrap(), Value::Null);
+    assert_eq!(list.delete(0).unwrap().to_value().unwrap(), Value::Null);
     assert_eq!(list.get_state_bytes(), 143);
     let raw = br#" { "b": 1.0, "a": null } "#;
     list.insert(1, QJson(raw)).unwrap();
@@ -90,7 +90,7 @@ fn can_address_visible_elements_and_preserve_json_bytes() {
     assert_eq!(&*list.update(3, QJson(b"[1,2]")).unwrap(), raw);
     assert_eq!(list.len(), 4);
     assert_eq!(
-        list.remove_many(1, 2)
+        list.delete_many(1, 2)
             .unwrap()
             .iter()
             .map(|v| v.to_value().unwrap())
@@ -105,7 +105,7 @@ fn can_address_visible_elements_and_preserve_json_bytes() {
     assert_eq!(&*list.get(0).unwrap(), raw);
     let values = list.get_many(0, 2).unwrap();
     assert_eq!(values[1].as_str(), " 1e0 ");
-    assert_eq!(list.remove_many(0, 2).unwrap(), values);
+    assert_eq!(list.delete_many(0, 2).unwrap(), values);
     assert!(list.is_empty());
 }
 
@@ -124,7 +124,7 @@ fn can_reject_invalid_ranges_and_malformed_batches_without_recording_writes() {
             Err(DatatypeError::InvalidArgument(_))
         ));
         assert!(matches!(
-            list.remove_many(pos, count),
+            list.delete_many(pos, count),
             Err(DatatypeError::InvalidArgument(_))
         ));
     }
@@ -172,7 +172,7 @@ fn can_register_subscribe_and_destroy_a_list() {
     observed.sync().unwrap();
     assert_eq!(observed.get(1).unwrap().deserialize::<i32>().unwrap(), 2);
     assert!(matches!(
-        observed.remove(1),
+        observed.delete(1),
         Err(DatatypeError::ReadonlyViolation)
     ));
 
@@ -191,7 +191,7 @@ fn can_register_subscribe_and_destroy_a_list() {
         .unwrap();
     replica.sync().unwrap();
     list.transaction("edit", |tx| {
-        tx.remove(0)?;
+        tx.delete(0)?;
         tx.insert(1, "new")?;
         tx.update(1, "updated")?;
         Ok(())
@@ -235,7 +235,7 @@ fn can_apply_value_limits_per_element_and_state_limits_at_commit() {
         );
     }
     let result = list.transaction("overflow", |tx| {
-        tx.remove(0)?;
+        tx.delete(0)?;
         tx.insert(1, 1)?;
         Ok(())
     });

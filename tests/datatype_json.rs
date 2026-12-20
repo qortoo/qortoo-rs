@@ -110,8 +110,8 @@ fn can_trace_each_public_list_write_once_including_invalid_input() {
         list.update(0, QJson(b"8")).unwrap();
         list.update_many(0, [9, 10]).unwrap();
         list.update_many(0, [QJson(b"11"), QJson(b"12")]).unwrap();
-        list.remove(0).unwrap();
-        list.remove_many(0, 2).unwrap();
+        list.delete(0).unwrap();
+        list.delete_many(0, 2).unwrap();
 
         assert!(list.insert_many(0, &[] as &[i32]).is_err());
         assert!(list.insert(0, QJson(b"invalid")).is_err());
@@ -128,8 +128,8 @@ fn can_trace_each_public_list_write_once_including_invalid_input() {
             "update",
             "update_many",
             "update_many",
-            "remove",
-            "remove_many",
+            "delete",
+            "delete_many",
             "insert_many",
             "insert",
             "update_many",
@@ -154,7 +154,7 @@ fn can_decode_previous_json_after_replacing_values_and_dropping_handles() {
         [
             variable.set(false).unwrap(),
             map.put("key", QJson(b"1")).unwrap().unwrap(),
-            list.remove(0).unwrap(),
+            list.delete(0).unwrap(),
         ]
     };
     for value in previous {
@@ -236,10 +236,10 @@ fn can_distinguish_byte_slices_from_json_and_reuse_previous_values_across_writes
 
     let raw = [QJson(b" null ".as_slice()), QJson(b"1e400".as_slice())];
     list.insert_many(1, raw.as_slice()).unwrap();
-    let removed = list.remove_many(1, 2).unwrap();
-    list.insert_many(0, &removed).unwrap();
-    let replaced = list.update_many(0, removed).unwrap();
-    let current = list.remove_many(0, 2).unwrap();
+    let deleted = list.delete_many(1, 2).unwrap();
+    list.insert_many(0, &deleted).unwrap();
+    let replaced = list.update_many(0, deleted).unwrap();
+    let current = list.delete_many(0, 2).unwrap();
     for ((before, after), expected) in replaced.iter().zip(current).zip(raw) {
         assert_eq!(after.as_bytes(), expected.0);
         assert_eq!(after.as_bytes().as_ptr(), before.as_bytes().as_ptr());

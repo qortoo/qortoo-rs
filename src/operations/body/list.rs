@@ -30,9 +30,9 @@ pub struct ListUpdateBody {
 }
 
 #[derive(Debug, Display, PartialEq, Eq)]
-#[debug("ListRemoveBody{}", self)]
+#[debug("ListDeleteBody{}", self)]
 #[display("(count:{})", targets.len())]
-pub struct ListRemoveBody {
+pub struct ListDeleteBody {
     pub(crate) targets: Vec<ElementId>,
 }
 
@@ -69,7 +69,7 @@ impl OperationBodyProperties for ListUpdateBody {
     }
 }
 
-impl OperationBodyProperties for ListRemoveBody {
+impl OperationBodyProperties for ListDeleteBody {
     fn size(&self) -> u64 {
         self.targets.len() as u64 * ElementId::SIZE
     }
@@ -104,8 +104,8 @@ impl Operation {
         })))
     }
 
-    pub(crate) fn new_list_remove(targets: Vec<ElementId>) -> Self {
-        Self::new(OperationBody::ListRemove(Arc::new(ListRemoveBody {
+    pub(crate) fn new_list_delete(targets: Vec<ElementId>) -> Self {
+        Self::new(OperationBody::ListDelete(Arc::new(ListDeleteBody {
             targets,
         })))
     }
@@ -146,12 +146,12 @@ mod tests {
         let head = Operation::new_list_insert(None, vec![x.clone()]);
         let insert = Operation::new_list_insert(Some(a.clone()), vec![x.clone(), y.clone()]);
         let update = Operation::new_list_update(vec![(a.clone(), x), (b.clone(), y)]);
-        let remove = Operation::new_list_remove(vec![a, b]);
+        let delete = Operation::new_list_delete(vec![a, b]);
         for (op, bytes, text) in [
             (head, 4, "ListInsert(count:1)"),
             (insert, 28 + 7, "ListInsert(count:2)"),
             (update, 56 + 7, "ListUpdate(count:2)"),
-            (remove, 56, "ListRemove(count:2)"),
+            (delete, 56, "ListDelete(count:2)"),
         ] {
             assert_eq!(op.body.size(), bytes);
             assert_eq!(op.tombstone_key(), None);
@@ -175,7 +175,7 @@ mod tests {
         let mut tx = Transaction::new(&cuid, 1);
         tx.push_operation(Operation::new_list_insert(Some(id(0)), values));
         tx.push_operation(Operation::new_list_update(entries));
-        tx.push_operation(Operation::new_list_remove(targets));
+        tx.push_operation(Operation::new_list_delete(targets));
         let refs = Arc::strong_count(json.as_shared());
         let mut accepted = tx.clone();
         accepted.sseq = 7;
@@ -193,7 +193,7 @@ mod tests {
                     assert!(Arc::ptr_eq(a, b));
                     assert_eq!(a.entries.as_ptr(), buffers.1);
                 }
-                (OperationBody::ListRemove(a), OperationBody::ListRemove(b)) => {
+                (OperationBody::ListDelete(a), OperationBody::ListDelete(b)) => {
                     assert!(Arc::ptr_eq(a, b));
                     assert_eq!(a.targets.as_ptr(), buffers.2);
                 }
