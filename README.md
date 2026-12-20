@@ -12,8 +12,7 @@ dependency; `qortoo-go`'s CI does exactly this.
 
 ## Features
 
-- **CRDT Datatypes**: [`Counter`](docs/counter.md), [`Variable`](docs/variable.md)
-  for a JSON value, and [`Map`](docs/map.md) for independently updated JSON values by key
+- **CRDT Datatypes**: [`Counter`](docs/counter.md), [`Variable`](docs/variable.md) for a JSON value, [`Map`](docs/map.md) for JSON values by key, and [`List`](docs/list.md) for ordered JSON elements
 - **Transaction Support**: Atomic transactions with automatic rollback on failure
 - **Read-Only Mode**: Create read-only datatypes for observation without modification
 - **Event Loop System**: Priority-based event processing with graceful shutdown
@@ -82,7 +81,8 @@ let observed = reader
     .unwrap();
 observed.sync().unwrap();
 
-assert_eq!(observed.get::<String>("theme").unwrap().as_deref(), Some("dark"));
+let theme = observed.get("theme").unwrap();
+assert_eq!(theme.deserialize::<String>().unwrap(), "dark");
 assert!(observed.put("theme", "light").is_err());
 ```
 

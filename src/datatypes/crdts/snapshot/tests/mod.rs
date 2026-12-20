@@ -161,7 +161,7 @@ fn can_preserve_crdt_states_and_reject_incomplete_or_excess_input() {
             b"null",
             b"\"UTF8: \xe2\x98\x83\"",
         ] {
-            let state = VariableCrdt::new(value, &ts);
+            let state = VariableCrdt::new(value.try_into().unwrap(), &ts);
             let bytes =
                 VariableCrdt::encode_snapshot(&state, none_options(codec), Limits::UNLIMITED)
                     .unwrap();
@@ -379,8 +379,11 @@ fn can_reject_codec_valid_domain_errors() {
             (1, nil, "{"),
             (1, *b"!000000000000000", "null"),
         ] {
-            if let Ok(cuid) = Cuid::from_bytes(&cuid) {
-                let state = VariableCrdt::new(value.as_bytes(), &Timestamp::new(lamport, &cuid));
+            if let (Ok(cuid), Ok(json)) = (
+                Cuid::from_bytes(&cuid),
+                crate::QValue::try_from(value.as_bytes()),
+            ) {
+                let state = VariableCrdt::new(json, &Timestamp::new(lamport, &cuid));
                 assert!(matches!(
                     state.encode_snapshot(none_options(codec), Limits::UNLIMITED),
                     Err(SnapshotErrorReason::Invalid)

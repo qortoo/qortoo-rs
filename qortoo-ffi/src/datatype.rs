@@ -90,6 +90,7 @@ impl QortooDatatype {
             DatatypeSet::Counter(counter) => counter,
             DatatypeSet::Variable(variable) => variable,
             DatatypeSet::Map(map) => map,
+            DatatypeSet::List(list) => list,
         }
     }
 }

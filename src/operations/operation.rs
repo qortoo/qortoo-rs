@@ -83,7 +83,7 @@ mod tests_operation {
         for operation in [
             Operation::new_map_put("key".into(), b"null".as_slice().try_into().unwrap()),
             Operation::new_counter_increase(1),
-            Operation::new_variable_set(Default::default()),
+            Operation::new_variable_set(b"null".as_slice().try_into().unwrap()),
             Operation::new_snapshot(Box::default()),
         ] {
             assert_eq!(operation.tombstone_key(), None);

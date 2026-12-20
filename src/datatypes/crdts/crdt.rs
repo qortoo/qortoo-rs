@@ -81,6 +81,7 @@ impl Crdt {
             DataType::Counter => Crdt::Counter(CounterCrdt::default()),
             DataType::Variable => Crdt::Variable(VariableCrdt::default()),
             DataType::Map => Crdt::Map(MapCrdt::default()),
+            DataType::List => Crdt::List(ListCrdt::default()),
         }
     }
 
@@ -101,6 +102,13 @@ impl Crdt {
     pub fn as_map(&self) -> Option<&MapCrdt> {
         match self {
             Self::Map(map) => Some(map),
+            _ => None,
+        }
+    }
+
+    pub fn as_list(&self) -> Option<&ListCrdt> {
+        match self {
+            Self::List(list) => Some(list),
             _ => None,
         }
     }

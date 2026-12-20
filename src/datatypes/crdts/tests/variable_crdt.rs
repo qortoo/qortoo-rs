@@ -18,7 +18,7 @@ fn timestamp(lamport: u64, cuid: &str) -> Timestamp {
 }
 
 fn variable_set_operation(value: &[u8], lamport: u64) -> Operation {
-    let mut operation = Operation::new_variable_set(value.into());
+    let mut operation = Operation::new_variable_set(value.try_into().unwrap());
     operation.set_lamport(lamport);
     operation
 }
@@ -46,14 +46,14 @@ fn can_apply_the_first_variable_set() {
     let mut variable = VariableCrdt::default();
     let ts = timestamp(1, "0000000000000001");
 
-    let outcome = apply_set(&mut variable, b"first", &ts).unwrap();
+    let outcome = apply_set(&mut variable, br#""first""#, &ts).unwrap();
 
     let VariableSetOutcome::Applied { previous } = outcome else {
         panic!("expected an applied variable set");
     };
     assert_eq!(previous.value(), b"null");
     assert!(previous.timestamp().is_initial());
-    assert_eq!(variable.value(), b"first");
+    assert_eq!(variable.value(), br#""first""#);
     assert_eq!(variable.timestamp(), &ts);
 }
 
@@ -78,16 +78,16 @@ fn can_apply_a_newer_variable_set_and_return_the_previous_state() {
     let mut variable = VariableCrdt::default();
     let previous_ts = timestamp(1, "0000000000000001");
     let winning_ts = timestamp(2, "0000000000000001");
-    apply_set(&mut variable, b"previous", &previous_ts).unwrap();
+    apply_set(&mut variable, br#""previous""#, &previous_ts).unwrap();
 
-    let outcome = apply_set(&mut variable, b"winning", &winning_ts).unwrap();
+    let outcome = apply_set(&mut variable, br#""winning""#, &winning_ts).unwrap();
 
     let VariableSetOutcome::Applied { previous } = outcome else {
         panic!("expected the previous variable state");
     };
-    assert_eq!(previous.value(), b"previous");
+    assert_eq!(previous.value(), br#""previous""#);
     assert_eq!(previous.timestamp(), &previous_ts);
-    assert_eq!(variable.value(), b"winning");
+    assert_eq!(variable.value(), br#""winning""#);
     assert_eq!(variable.timestamp(), &winning_ts);
 }
 
@@ -96,12 +96,12 @@ fn can_ignore_a_stale_variable_set() {
     let mut variable = VariableCrdt::default();
     let winning_ts = timestamp(2, "0000000000000001");
     let stale_ts = timestamp(1, "0000000000000002");
-    apply_set(&mut variable, b"winning", &winning_ts).unwrap();
+    apply_set(&mut variable, br#""winning""#, &winning_ts).unwrap();
 
-    let outcome = apply_set(&mut variable, b"stale", &stale_ts).unwrap();
+    let outcome = apply_set(&mut variable, br#""stale""#, &stale_ts).unwrap();
 
     assert_eq!(outcome, VariableSetOutcome::Unchanged);
-    assert_eq!(variable.value(), b"winning");
+    assert_eq!(variable.value(), br#""winning""#);
     assert_eq!(variable.timestamp(), &winning_ts);
 }
 
@@ -109,12 +109,12 @@ fn can_ignore_a_stale_variable_set() {
 fn can_ignore_a_duplicate_variable_set() {
     let mut variable = VariableCrdt::default();
     let ts = timestamp(1, "0000000000000001");
-    apply_set(&mut variable, b"same", &ts).unwrap();
+    apply_set(&mut variable, br#""same""#, &ts).unwrap();
 
-    let outcome = apply_set(&mut variable, b"same", &ts).unwrap();
+    let outcome = apply_set(&mut variable, br#""same""#, &ts).unwrap();
 
     assert_eq!(outcome, VariableSetOutcome::Unchanged);
-    assert_eq!(variable.value(), b"same");
+    assert_eq!(variable.value(), br#""same""#);
     assert_eq!(variable.timestamp(), &ts);
 }
 
@@ -123,12 +123,12 @@ fn can_break_variable_set_ties_by_cuid() {
     let mut variable = VariableCrdt::default();
     let lower_ts = timestamp(1, "0000000000000001");
     let higher_ts = timestamp(1, "0000000000000002");
-    apply_set(&mut variable, b"lower", &lower_ts).unwrap();
+    apply_set(&mut variable, br#""lower""#, &lower_ts).unwrap();
 
-    let outcome = apply_set(&mut variable, b"higher", &higher_ts).unwrap();
+    let outcome = apply_set(&mut variable, br#""higher""#, &higher_ts).unwrap();
 
     assert!(matches!(outcome, VariableSetOutcome::Applied { .. }));
-    assert_eq!(variable.value(), b"higher");
+    assert_eq!(variable.value(), br#""higher""#);
     assert_eq!(variable.timestamp(), &higher_ts);
 }
 
@@ -136,14 +136,14 @@ fn can_break_variable_set_ties_by_cuid() {
 fn can_reject_different_values_for_the_same_variable_timestamp() {
     let mut variable = VariableCrdt::default();
     let ts = timestamp(1, "0000000000000001");
-    apply_set(&mut variable, b"winning-secret", &ts).unwrap();
+    apply_set(&mut variable, br#""winning-secret""#, &ts).unwrap();
 
-    let error = apply_set(&mut variable, b"conflicting-secret", &ts).unwrap_err();
+    let error = apply_set(&mut variable, br#""conflicting-secret""#, &ts).unwrap_err();
 
     assert!(matches!(&error, DatatypeError::Internal(_)));
     assert!(error.to_string().contains("different values for timestamp"));
     assert!(!error.to_string().contains("secret"));
-    assert_eq!(variable.value(), b"winning-secret");
+    assert_eq!(variable.value(), br#""winning-secret""#);
     assert_eq!(variable.timestamp(), &ts);
 }
 
@@ -151,7 +151,7 @@ fn can_reject_different_values_for_the_same_variable_timestamp() {
 fn can_execute_and_rollback_local_variable_sets_in_reverse_order() {
     let mut variable = VariableCrdt::default();
     let cuid = Cuid::try_from("0000000000000001").unwrap();
-    let first_operation = variable_set_operation(b"first", 1);
+    let first_operation = variable_set_operation(br#""first""#, 1);
     let first_context = OperationContext::try_new(&first_operation, &cuid, None).unwrap();
 
     let first_outcome = variable.apply_local(&first_context).unwrap();
@@ -169,7 +169,7 @@ fn can_execute_and_rollback_local_variable_sets_in_reverse_order() {
     ));
     assert!(first_previous_state.timestamp().is_initial());
 
-    let second_operation = variable_set_operation(b"second", 2);
+    let second_operation = variable_set_operation(br#""second""#, 2);
     let second_context = OperationContext::try_new(&second_operation, &cuid, None).unwrap();
     let second_outcome = variable.apply_local(&second_context).unwrap();
     let (second_return, second_action) = second_outcome.into_parts();
@@ -179,16 +179,16 @@ fn can_execute_and_rollback_local_variable_sets_in_reverse_order() {
     let VariableRollbackAction::Restore {
         previous: previous_state,
     } = &second_action;
-    assert_eq!(previous_value.as_ref(), b"first");
+    assert_eq!(previous_value.as_ref(), br#""first""#);
     assert!(std::ptr::eq(
         previous_value.as_ref(),
         previous_state.value()
     ));
-    assert_eq!(variable.value(), b"second");
+    assert_eq!(variable.value(), br#""second""#);
     assert_eq!(variable.timestamp(), second_context.timestamp());
 
     variable.apply_rollback(second_action).unwrap();
-    assert_eq!(variable.value(), b"first");
+    assert_eq!(variable.value(), br#""first""#);
     assert_eq!(variable.timestamp(), first_context.timestamp());
 
     variable.apply_rollback(first_action).unwrap();
@@ -200,15 +200,15 @@ fn can_execute_and_rollback_local_variable_sets_in_reverse_order() {
 fn can_execute_remote_variable_sets_with_lww_precedence() {
     let mut variable = VariableCrdt::default();
     let cuid = Cuid::try_from("0000000000000001").unwrap();
-    let winning_operation = variable_set_operation(b"winning", 2);
+    let winning_operation = variable_set_operation(br#""winning""#, 2);
     let winning_context = OperationContext::try_new(&winning_operation, &cuid, None).unwrap();
     variable.apply_remote(&winning_context).unwrap();
 
-    let stale_operation = variable_set_operation(b"stale", 1);
+    let stale_operation = variable_set_operation(br#""stale""#, 1);
     let stale_context = OperationContext::try_new(&stale_operation, &cuid, None).unwrap();
     variable.apply_remote(&stale_context).unwrap();
 
-    assert_eq!(variable.value(), b"winning");
+    assert_eq!(variable.value(), br#""winning""#);
     assert_eq!(variable.timestamp(), winning_context.timestamp());
 }
 
@@ -217,8 +217,8 @@ fn can_reject_a_local_variable_set_without_a_newer_timestamp() {
     let mut variable = VariableCrdt::default();
     let cuid = Cuid::try_from("0000000000000001").unwrap();
     let winning_ts = Timestamp::new(2, &cuid);
-    apply_set(&mut variable, b"winning", &winning_ts).unwrap();
-    let stale_operation = variable_set_operation(b"winning", 1);
+    apply_set(&mut variable, br#""winning""#, &winning_ts).unwrap();
+    let stale_operation = variable_set_operation(br#""winning""#, 1);
     let stale_context = OperationContext::try_new(&stale_operation, &cuid, None).unwrap();
 
     let error = variable.apply_local(&stale_context).unwrap_err();
@@ -228,7 +228,7 @@ fn can_reject_a_local_variable_set_without_a_newer_timestamp() {
             .to_string()
             .contains("did not advance the winning timestamp")
     );
-    assert_eq!(variable.value(), b"winning");
+    assert_eq!(variable.value(), br#""winning""#);
     assert_eq!(variable.timestamp(), &winning_ts);
 }
 

@@ -36,10 +36,10 @@ mod tests_getting_started {
             .unwrap();
 
         let name = client.create_datatype("my-name").build_variable().unwrap();
-        assert_eq!(name.get::<Value>().unwrap(), Value::Null);
+        assert_eq!(name.get().to_value().unwrap(), Value::Null);
 
-        name.set(&"ada").unwrap();
-        assert_eq!(name.get::<String>().unwrap(), "ada");
+        name.set("ada").unwrap();
+        assert_eq!(name.get().deserialize::<String>().unwrap(), "ada");
     }
 
     #[test]

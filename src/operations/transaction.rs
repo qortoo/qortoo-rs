@@ -83,6 +83,12 @@ impl Transaction {
                             DataType::Map,
                             OperationBody::MapPut(_) | OperationBody::MapRemove(_)
                         )
+                        | (
+                            DataType::List,
+                            OperationBody::ListInsert(_)
+                                | OperationBody::ListUpdate(_)
+                                | OperationBody::ListRemove(_)
+                        )
                 )
             })
     }

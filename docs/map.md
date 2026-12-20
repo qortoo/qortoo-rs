@@ -2,6 +2,35 @@
 
 A Map stores one independently versioned JSON value per key. Use `build_map()` on a
 [datatype builder](client-and-datatype-builder.md) to create or subscribe to a Map.
+
+```rust
+use qortoo::{Client, Datatype, QJson, QValue};
+
+let client = Client::builder("example", "editor").build_and_open()?;
+let map = client.create_datatype("settings").build_map()?;
+assert_eq!(map.put("theme", QJson(r#""dark""#))?, None);
+// {"theme": "dark"}
+let previous: Option<QValue> = map.put("theme", "light")?;
+// {"theme": "light"}
+map.put("backup", previous.unwrap())?;
+// {"theme": "light", "backup": "dark"}
+let backup = map.get("backup").unwrap();
+assert_eq!(backup.deserialize::<String>()?, "dark");
+assert_eq!(backup.as_bytes(), br#""dark""#);
+assert_eq!(map.to_json()?, serde_json::json!({"theme": "light", "backup": "dark"}));
+```
+
+`put` accepts [typed values, raw JSON and previous values](q-value.md#write-inputs). Both `put` and `remove` return `Option<QValue>`. A missing key returns `None`. A stored JSON null returns `Some` with the original JSON text. See [QValue](q-value.md) for access and decoding.
+
+`len`, `is_empty`, and `contains_key` report only live entries.
+`Datatype::to_json()` returns the live entries as a JSON object. `get(key)` returns `Option<QValue>` with the same distinction between a missing key and JSON `null`. Use `map.get(key).map(|v| v.deserialize::<String>()).transpose()?` to decode an optional string.
+`Datatype::get_state_bytes()` includes both live entries and tombstones. Each entry
+contributes its UTF-8 key length plus 42 metadata bytes. A live entry also contributes
+its stored JSON byte length. The result includes pending local writes.
+Use `transaction` and its callback handle to commit multiple writes together.
+Datatype handlers receive a `DatatypeSet::Map` variant for Map events. Include this variant
+when matching exhaustively on `DatatypeSet`.
+
 LocalConnectivity records the server sequence of an accepted deletion on the matching
 backend tombstone. The backend publishes that approval with the successful write batch.
 A client records the server sequence when it applies a winning remote deletion.
@@ -12,27 +41,6 @@ See [connectivity](connectivity.md) for the page acknowledgement contract.
 A subscription snapshot carries the exact server sequence of each winning Remove.
 LocalConnectivity removes a tombstone once its sequence falls within the server's GC boundary.
 Subscribed clients apply the same rule after processing the final Pull page.
-
-```rust
-use qortoo::Datatype;
-
-let map = client.subscribe_or_create_datatype("settings").build_map()?;
-map.put("theme", "dark")?;
-assert_eq!(map.get::<String>("theme")?.as_deref(), Some("dark"));
-assert_eq!(map.to_json()?, serde_json::json!({"theme": "dark"}));
-```
-
-`put` and `remove` return the previous value as an `Option<serde_json::Value>`.
-`put_raw`, `get_raw`, and `remove_raw` preserve the original JSON bytes.
-`len`, `is_empty`, and `contains_key` report only live entries.
-`Datatype::to_json()` returns the live entries as a JSON object. Use `get_raw` to
-read an entry's original JSON bytes.
-`Datatype::get_state_bytes()` includes both live entries and tombstones. Each entry
-contributes its UTF-8 key length plus 42 metadata bytes. A live entry also contributes
-its stored JSON byte length. The result includes pending local writes.
-Use `transaction` and its callback handle to commit multiple writes together.
-Datatype handlers receive a `DatatypeSet::Map` variant for Map events. Include this variant
-when matching exhaustively on `DatatypeSet`.
 
 ## Model
 
@@ -52,11 +60,10 @@ require ascending key order.
 
 ## Rules and Guarantees
 
-- Values follow the [Variable JSON contract](variable.md): exactly one UTF-8 JSON value,
-  preserved byte-for-byte. JSON `null` is a live value, distinct from deletion and absence.
+- Values follow the [shared JSON contract](q-value.md#json-representation). JSON `null` is a live value, distinct from deletion and absence.
 - A newer timestamp wins per key. An older operation is a successful no-op. Equal timestamps
   are accepted only for identical raw bytes and entry state; conflicting payloads are errors.
-- The public Map write API validates each Put before taking the write lock. The operation and the live entry share the same immutable `JsonBytes`. A network backend must validate incoming JSON when constructing a Put. Snapshot readers also validate incoming JSON before installing the state.
+- The public Map write API prepares each Put before taking the write lock. The operation and the live entry share the same immutable `QValue`. A network backend must validate incoming JSON when constructing a Put. Snapshot readers also validate incoming JSON before installing the state.
 - Local Put always records a write. Local Remove on an absent or tombstoned key records
   nothing, consumes no operation ID, and retains any existing tombstone. Remote Remove
   creates or advances a tombstone even for a missing key.
@@ -66,11 +73,7 @@ require ascending key order.
   byte totals. Actions run in reverse transaction order.
 - Debug and display output expose sizes and counts rather than map keys or JSON payloads.
 
-The transactional layer provides a closure boundary under its normal transaction gate and
-mutable write lock. This lets typed writes decode the previous value before mutation: raw
-JSON can be valid while exceeding `serde_json::Value`'s number range or nesting limit.
-A failed conversion leaves earlier successful operations in the transaction intact unless
-the caller propagates the error and aborts the transaction.
+A write captures the previous value under the same write lock as the change. The caller can decode it after the lock is released. See [conversion errors and rollback](q-value.md#conversion-errors-and-rollback).
 
 ## Behavior
 
@@ -120,11 +123,11 @@ approved deletion sequence.
 | Snapshot codec | `src/datatypes/crdts/snapshot/map.rs` |
 | Permutations, rollback, unsupported operations, malformed snapshots | `src/datatypes/crdts/tests/map_crdt.rs` |
 | No-op recording and remote clock validation | `src/datatypes/mutable.rs` |
-| Typed predecode boundary, commit failure, and concurrent previous-value tests | `src/datatypes/transactional.rs` |
+| Commit failure and concurrent previous-value tests | `src/datatypes/transactional.rs` |
 
 ## Related Concepts
 
 - [Core Types](core-types.md) — timestamp ordering and identity
 - [Transaction and Rollback](transaction-and-rollback.md) — operation recording and commit
-- [Variable](variable.md) — shared JSON representation
+- [QValue](q-value.md) — shared JSON representation
 - [Error Handling](error-handling.md) — caller errors and routed remote failures

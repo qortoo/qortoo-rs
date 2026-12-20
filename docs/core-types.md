@@ -84,21 +84,9 @@ reservation exists for.
 
 **An element ID pairs a timestamp with an ordinal.** All elements created by one insert share its timestamp. The ordinal records each element’s zero-based position in that insert and stays fixed as the list changes. `ElementId` compares timestamps first and uses the ordinal to break ties. Conflict resolution compares only timestamps.
 
-**List operations address elements by identity.** An internal List insert body carries
-an optional predecessor ID and an ordered batch of values. On the originating replica,
-`predecessor_id(pos)` returns the ID of the visible element immediately before the
-insertion position, or `None` at the head. An update pairs each target ID with its new
-value, and a removal carries only target IDs. Cloning a transaction shares each List
-body through an `Arc`, including the batch's backing buffer. Each JSON value has its own
-shared storage so retaining one value does not keep the whole batch alive. These
-internal bodies do not expose a public List API.
+**List operations address elements by identity.** An internal List insert body carries an optional predecessor ID and an ordered batch of values. On the originating replica, `predecessor_id(pos)` returns the ID of the visible element immediately before the insertion position, or `None` at the head. An update pairs each target ID with its new value, and a removal carries only target IDs. Cloning a transaction shares each List body through an `Arc`, including the batch's backing buffer. Each JSON value has its own shared storage so retaining one value does not keep the whole batch alive. The [List API](list.md) resolves visible positions to IDs locally.
 
-The internal List stores nodes in an arena and maps each element ID to a slot.
-Previous and next links define the sequence, including tombstones. Slot numbers
-are local to a replica and may differ across replicas with identical content.
-Looking up a predecessor by ID takes constant time on average. A position lookup
-walks from the nearer visible end and skips tombstones. This can take linear
-time even when every element is visible.
+List stores nodes in an arena and maps each element ID to a slot. Previous and next links define the sequence, including tombstones. Slot numbers are local to a replica and may differ across replicas with identical content. Looking up a predecessor by ID takes constant time on average. A position lookup walks from the nearer visible end and skips tombstones. This can take linear time even when every element is visible.
 
 An incoming insert can still reference a retained tombstone. Starting just after
 the predecessor, the List skips nodes with a newer
@@ -111,17 +99,7 @@ over any update and permanently hides the element. Repeated removals keep the
 greatest deletion timestamp and the greatest accepted deletion sequence independently.
 Only the first removal reduces the visible length.
 
-Insert and update bodies accept only `JsonBytes`. Construction checks for exactly
-one UTF-8 JSON value and preserves the original shared bytes. Prepare these values
-before taking the write lock. The List executor checks targets against the current
-state without parsing the JSON again. A missing
-or repeated ID rejects the batch. An update to a retained tombstone leaves that ID
-unchanged and still applies to eligible live targets. Rollback restores the previous
-nodes, including deletion metadata, along with the live count and logical size.
-For an insert, rollback records the first element ID and the batch length.
-Reversing later edits first makes the batch contiguous again. The List unlinks
-the batch, removes its IDs from the index, and reuses the vacant slots on later
-inserts. A regular remove keeps the tombstone in its slot.
+Insert and update bodies accept only [`QValue`](q-value.md). The public API prepares these values before taking the write lock. The List executor checks targets against the current state without parsing the JSON again. A missing or repeated ID rejects the batch. An update to a retained tombstone leaves that ID unchanged and still applies to eligible live targets. Rollback restores the previous nodes, including deletion metadata, along with the live count and logical size. For an insert, rollback records the first element ID and the batch length. Reversing later edits first makes the batch contiguous again. The List unlinks the batch, removes its IDs from the index, and reuses the vacant slots on later inserts. A regular remove keeps the tombstone in its slot.
 
 **A client's own progress is mutable state; a timestamp is the immutable value taken from it.**
 A client's position advances as it works: its logical clock value moves forward after every

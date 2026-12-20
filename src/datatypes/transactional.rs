@@ -29,7 +29,6 @@ use crate::{
     },
     observability::trace::add_span_event,
     operations::Operation,
-    utils::json::decode_json_value,
 };
 
 #[derive(Debug, Default)]
@@ -154,19 +153,21 @@ impl Datatype for TransactionalDatatype {
             Crdt::Variable(variable) => {
                 let value = variable.shared_value();
                 drop(crdt);
-                decode_json_value(&value)
+                value.to_value()
             }
             Crdt::List(list) => {
                 let values = list.shared_live_values();
                 drop(crdt);
-                values.iter().map(|value| decode_json_value(value)).collect::<Result<Vec<_>,_>>().map(Value::Array)
+                values.iter().map(crate::QValue::to_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Value::Array)
             }
             Crdt::Map(map) => {
                 let entries = map.shared_live_entries();
                 drop(crdt);
                 let mut object = serde_json::Map::new();
                 for (key, value) in entries {
-                    object.insert(key.to_string(), decode_json_value(&value)?);
+                    object.insert(key.to_string(), value.to_value()?);
                 }
                 Ok(Value::Object(object))
             }
@@ -492,12 +493,9 @@ mod tests_transactional {
             transactional::{TransactionAdmission, TransactionContext, TransactionalDatatype},
         },
         operations::{Operation, transaction::Transaction},
-        utils::{
-            json::decode_json_value,
-            test_utils::{
-                get_test_collection_name, get_test_func_name, local_connectivity,
-                snapshot_write_options,
-            },
+        utils::test_utils::{
+            get_test_collection_name, get_test_func_name, local_connectivity,
+            snapshot_write_options,
         },
     };
 
@@ -533,133 +531,6 @@ mod tests_transactional {
             Default::default(),
             false,
         ))
-    }
-
-    fn typed_map_write(
-        datatype: &TransactionalDatatype,
-        context: Arc<TransactionContext>,
-        key: &str,
-        value: Option<&[u8]>,
-    ) -> Result<Option<serde_json::Value>, DatatypeError> {
-        datatype.with_local_operation_as_tx(context, |mutable| {
-            let previous = mutable
-                .crdt
-                .as_map()
-                .unwrap()
-                .shared_value(key)
-                .map(|bytes| decode_json_value(&bytes))
-                .transpose()?;
-            let op = match value {
-                Some(value) => Operation::new_map_put(key.into(), value.try_into().unwrap()),
-                None => Operation::new_map_remove(key.into()),
-            };
-            mutable.execute_local_operation(op)?;
-            Ok(previous)
-        })
-    }
-
-    #[rstest]
-    #[case(true, false)]
-    #[case(false, false)]
-    #[case(true, true)]
-    #[case(false, true)]
-    fn can_fail_typed_map_conversion_before_mutation(
-        #[case] propagate: bool,
-        #[case] remove: bool,
-    ) {
-        for raw in [
-            b"1e400".to_vec(),
-            format!("{}0{}", "[".repeat(130), "]".repeat(130)).into_bytes(),
-        ] {
-            let datatype = TransactionalDatatype::new_arc(
-                manual_map_attribute(),
-                DatatypeState::Subscribed,
-                Default::default(),
-            )
-            .unwrap();
-            datatype
-                .execute_local_operation_as_tx(
-                    Default::default(),
-                    Operation::new_map_put("raw".into(), raw.as_slice().try_into().unwrap()),
-                )
-                .unwrap();
-            let context = Arc::new(TransactionContext::new("conversion"));
-            let result = datatype.do_transaction(context.clone(), || {
-                datatype.execute_local_operation_as_tx(
-                    context.clone(),
-                    Operation::new_map_put(
-                        "earlier".into(),
-                        b"true".as_slice().try_into().unwrap(),
-                    ),
-                )?;
-                let (id, snapshot) = {
-                    let mutable = datatype.core.mutable.read();
-                    (
-                        mutable.op_id.clone(),
-                        mutable
-                            .crdt
-                            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
-                            .unwrap(),
-                    )
-                };
-                let result = typed_map_write(
-                    &datatype,
-                    context.clone(),
-                    "raw",
-                    if remove { None } else { Some(b"null") },
-                );
-                assert!(matches!(result, Err(DatatypeError::ValueConversion(_))));
-                {
-                    let mutable = datatype.core.mutable.read();
-                    assert_eq!(mutable.op_id, id);
-                    assert_eq!(
-                        mutable
-                            .crdt
-                            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
-                            .unwrap(),
-                        snapshot
-                    );
-                }
-                if propagate {
-                    result.map(|_| ())
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(result.is_err(), propagate);
-            let mutable = datatype.core.mutable.read();
-            assert_eq!(
-                mutable
-                    .crdt
-                    .as_map()
-                    .unwrap()
-                    .shared_value("raw")
-                    .unwrap()
-                    .as_ref(),
-                raw
-            );
-            assert_eq!(
-                mutable
-                    .crdt
-                    .as_map()
-                    .unwrap()
-                    .shared_value("earlier")
-                    .is_none(),
-                propagate
-            );
-            assert_eq!(mutable.op_id.cseq, if propagate { 1 } else { 2 });
-            drop(mutable);
-            let ReturnType::Map(Some(previous)) = datatype
-                .execute_local_operation_as_tx(
-                    Default::default(),
-                    Operation::new_map_remove("raw".into()),
-                )
-                .unwrap()
-            else {
-                panic!("expected raw previous value")
-            };
-            assert_eq!(previous.as_ref(), raw);
-        }
     }
 
     #[test]
@@ -725,8 +596,13 @@ mod tests_transactional {
             mutable.push_buffer.option = option;
         }
         assert_eq!(
-            typed_map_write(&datatype, Default::default(), "key", Some(b"false")).unwrap(),
-            Some(serde_json::Value::Null)
+            crate::Map::new(datatype)
+                .put("key", false)
+                .unwrap()
+                .unwrap()
+                .to_value()
+                .unwrap(),
+            serde_json::Value::Null
         );
     }
 
@@ -745,24 +621,28 @@ mod tests_transactional {
                 let barrier = barrier.clone();
                 thread::spawn(move || {
                     barrier.wait();
-                    typed_map_write(
-                        &datatype,
-                        Default::default(),
-                        "key",
-                        Some(value.to_string().as_bytes()),
-                    )
-                    .unwrap()
+                    crate::Map::new(datatype).put("key", value).unwrap()
                 })
             })
             .collect();
         let mut observed: Vec<_> = workers
             .into_iter()
-            .map(|worker| worker.join().unwrap().map(|value| value.as_u64().unwrap()))
+            .map(|worker| {
+                worker
+                    .join()
+                    .unwrap()
+                    .map(|value| value.deserialize::<u64>().unwrap())
+            })
             .collect();
         let mutable = datatype.core.mutable.read();
-        let current: serde_json::Value =
-            decode_json_value(&mutable.crdt.as_map().unwrap().shared_value("key").unwrap())
-                .unwrap();
+        let current: serde_json::Value = mutable
+            .crdt
+            .as_map()
+            .unwrap()
+            .shared_value("key")
+            .unwrap()
+            .to_value()
+            .unwrap();
         observed.push(Some(current.as_u64().unwrap()));
         observed.sort();
         assert_eq!(

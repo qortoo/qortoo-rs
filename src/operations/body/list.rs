@@ -7,11 +7,10 @@ use derive_more::{Debug, Display};
 
 use super::{OperationBody, OperationBodyProperties};
 use crate::{
-    DatatypeError,
+    DatatypeError, QValue,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::Operation,
     types::element_id::ElementId,
-    utils::json::JsonBytes,
 };
 
 #[derive(Debug, Display, PartialEq, Eq)]
@@ -20,14 +19,14 @@ use crate::{
 pub struct ListInsertBody {
     /// ID immediately before the insertion position on the originating replica, or None at the head.
     pub(crate) predecessor_id: Option<ElementId>,
-    pub(crate) values: Vec<JsonBytes>,
+    pub(crate) values: Vec<QValue>,
 }
 
 #[derive(Debug, Display, PartialEq, Eq)]
 #[debug("ListUpdateBody{}", self)]
 #[display("(count:{})", entries.len())]
 pub struct ListUpdateBody {
-    pub(crate) entries: Vec<(ElementId, JsonBytes)>,
+    pub(crate) entries: Vec<(ElementId, QValue)>,
 }
 
 #[derive(Debug, Display, PartialEq, Eq)]
@@ -80,29 +79,26 @@ impl OperationBodyProperties for ListRemoveBody {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "List writes are not wired to the SDK yet")
-)]
 impl Operation {
     /// Reject malformed incoming values before assembling a List operation.
-    pub(crate) fn decode_list_value(bytes: Arc<[u8]>) -> Result<JsonBytes, DatatypeError> {
-        JsonBytes::try_from(bytes).map_err(|_| {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Reserved for incoming wire operations")
+    )]
+    pub(crate) fn decode_list_value(bytes: Arc<[u8]>) -> Result<QValue, DatatypeError> {
+        QValue::try_from(bytes).map_err(|_| {
             InternalReason::ExecuteOperation(msg::INVALID_OPERATION_JSON.into()).into_error()
         })
     }
 
-    pub(crate) fn new_list_insert(
-        predecessor_id: Option<ElementId>,
-        values: Vec<JsonBytes>,
-    ) -> Self {
+    pub(crate) fn new_list_insert(predecessor_id: Option<ElementId>, values: Vec<QValue>) -> Self {
         Self::new(OperationBody::ListInsert(Arc::new(ListInsertBody {
             predecessor_id,
             values,
         })))
     }
 
-    pub(crate) fn new_list_update(entries: Vec<(ElementId, JsonBytes)>) -> Self {
+    pub(crate) fn new_list_update(entries: Vec<(ElementId, QValue)>) -> Self {
         Self::new(OperationBody::ListUpdate(Arc::new(ListUpdateBody {
             entries,
         })))
@@ -127,7 +123,7 @@ mod tests {
     fn can_reject_invalid_list_values_before_building_an_operation() {
         for bytes in [b"{".as_slice(), b"1 2", b"\"\xff\""] {
             assert!(matches!(
-                JsonBytes::try_from(Arc::from(bytes)),
+                QValue::try_from(Arc::from(bytes)),
                 Err(DatatypeError::ValueConversion(_))
             ));
             let Err(error) = Operation::decode_list_value(Arc::from(bytes)) else {
@@ -145,8 +141,8 @@ mod tests {
         let ts = Timestamp::new(5, &Cuid::new());
         let a = ElementId::new(&ts, 0);
         let b = ElementId::new(&ts, 1);
-        let x = JsonBytes::try_from(Arc::from(b"null".as_slice())).unwrap();
-        let y = JsonBytes::try_from(Arc::from(b"123".as_slice())).unwrap();
+        let x = QValue::try_from(Arc::from(b"null".as_slice())).unwrap();
+        let y = QValue::try_from(Arc::from(b"123".as_slice())).unwrap();
         let head = Operation::new_list_insert(None, vec![x.clone()]);
         let insert = Operation::new_list_insert(Some(a.clone()), vec![x.clone(), y.clone()]);
         let update = Operation::new_list_update(vec![(a.clone(), x), (b.clone(), y)]);

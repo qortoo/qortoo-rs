@@ -168,7 +168,13 @@ fn run_variable(mode: MeasurementMode) {
     let fixtures =
         [("repeated", None), ("random", Some(&mut seed))].map(|(label, state)| Fixture {
             label,
-            source: VariableCrdt::new(&json_string(VARIABLE_JSON_BYTES, state), &ts),
+            source: VariableCrdt::new(
+                json_string(VARIABLE_JSON_BYTES, state)
+                    .as_slice()
+                    .try_into()
+                    .unwrap(),
+                &ts,
+            ),
             logical_bytes: VARIABLE_JSON_BYTES as u64,
             head: SnapshotHead {
                 sseq: 2,
@@ -178,7 +184,7 @@ fn run_variable(mode: MeasurementMode) {
     run(
         "variable",
         &fixtures,
-        || VariableCrdt::new(&old_json, &old_ts),
+        || VariableCrdt::new(old_json.as_slice().try_into().unwrap(), &old_ts),
         |actual, expected| assert_eq!(actual, expected),
         mode,
     );

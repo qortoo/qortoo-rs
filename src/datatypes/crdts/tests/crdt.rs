@@ -19,7 +19,7 @@ fn can_report_unsupported_operations_with_a_shared_message() {
     for (datatype, mut operation) in [
         (
             DataType::Counter,
-            Operation::new_variable_set(b"null".as_slice().into()),
+            Operation::new_variable_set(b"null".as_slice().try_into().unwrap()),
         ),
         (DataType::Variable, Operation::new_counter_increase(1)),
         (DataType::Map, Operation::new_counter_increase(1)),
@@ -51,7 +51,7 @@ fn can_report_unsupported_operations_with_a_shared_message() {
 fn can_restore_remote_variable_value_and_timestamp_without_copying_payload() {
     let mut source = Crdt::new(DataType::Variable);
     let cuid = Cuid::try_from("0000000000000001").unwrap();
-    let mut operation = Operation::new_variable_set(br#""initial""#.as_slice().into());
+    let mut operation = Operation::new_variable_set(br#""initial""#.as_slice().try_into().unwrap());
     operation.set_lamport(1);
     source
         .apply_remote(&OperationContext::try_new(&operation, &cuid, None).unwrap())
@@ -60,7 +60,7 @@ fn can_restore_remote_variable_value_and_timestamp_without_copying_payload() {
     let payload = original.shared_value();
     let ts = original.timestamp().clone();
 
-    let mut update = Operation::new_variable_set(br#""changed""#.as_slice().into());
+    let mut update = Operation::new_variable_set(br#""changed""#.as_slice().try_into().unwrap());
     update.set_lamport(2);
     let context = OperationContext::try_new(&update, &cuid, None).unwrap();
     let action = source.apply_remote(&context).unwrap().unwrap();
@@ -69,7 +69,10 @@ fn can_restore_remote_variable_value_and_timestamp_without_copying_payload() {
 
     source.apply_rollback(action).unwrap();
     let restored = source.as_variable().unwrap();
-    assert!(Arc::ptr_eq(&payload, &restored.shared_value()));
+    assert!(Arc::ptr_eq(
+        payload.as_shared(),
+        restored.shared_value().as_shared()
+    ));
     assert_eq!(restored.timestamp(), &ts);
 }
 
@@ -119,7 +122,7 @@ fn can_dispatch_local_variable_execution_and_rollback() {
     assert_eq!(variable.value(), b"null");
     assert!(variable.timestamp().is_initial());
 
-    let mut operation = Operation::new_variable_set(br#""updated""#.as_slice().into());
+    let mut operation = Operation::new_variable_set(br#""updated""#.as_slice().try_into().unwrap());
     operation.set_lamport(1);
     let cuid = Cuid::try_from("0000000000000001").unwrap();
     let context = OperationContext::try_new(&operation, &cuid, None).unwrap();
@@ -145,7 +148,7 @@ fn can_dispatch_local_variable_execution_and_rollback() {
 fn can_dispatch_remote_variable_execution_and_snapshot_round_trip() {
     let mut source = Crdt::new(DataType::Variable);
     let value = br#"{"name":"qortoo"}"#;
-    let mut operation = Operation::new_variable_set(value.as_slice().into());
+    let mut operation = Operation::new_variable_set(value.as_slice().try_into().unwrap());
     operation.set_lamport(7);
     let cuid = Cuid::try_from("0000000000000001").unwrap();
     let context = OperationContext::try_new(&operation, &cuid, None).unwrap();
@@ -197,7 +200,7 @@ fn can_dispatch_remote_variable_execution_and_snapshot_round_trip() {
 #[instrument]
 fn can_reject_a_rollback_action_for_a_different_crdt() {
     let mut variable = Crdt::new(DataType::Variable);
-    let mut operation = Operation::new_variable_set(b"true".as_slice().into());
+    let mut operation = Operation::new_variable_set(b"true".as_slice().try_into().unwrap());
     operation.set_lamport(1);
     let context = OperationContext::try_new(&operation, &Cuid::default(), None).unwrap();
     let outcome = variable.apply_local(&context).unwrap();
@@ -218,7 +221,10 @@ fn can_reject_a_rollback_action_for_a_different_crdt() {
 fn can_distinguish_snapshot_encoding_from_decoding_failures() {
     use crate::{datatypes::crdts::variable_crdt::VariableCrdt, types::timestamp::Timestamp};
 
-    let invalid = Crdt::Variable(VariableCrdt::new(b"{", &Timestamp::initial()));
+    let invalid = Crdt::Variable(VariableCrdt::new(
+        b"true".as_slice().try_into().unwrap(),
+        &Timestamp::initial(),
+    ));
     assert!(matches!(
         invalid.encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED),
         Err(DatatypeError::SnapshotEncode(SnapshotErrorReason::Invalid))

@@ -442,5 +442,5 @@ stay stable for language bindings that transmit them.
 - [`docs/handler-system.md`](handler-system.md) — how an error reaches the application
 - [`docs/datatype-state.md`](datatype-state.md) — the lifecycle states an action moves a datatype between
 - [`docs/connectivity.md`](connectivity.md) — where backend and wire errors originate
-- [`docs/variable.md`](variable.md) — the value contract whose violations surface as conversion errors
+- [QValue](q-value.md) — the value contract whose violations surface as conversion errors
 - [`docs/go-binding.md`](go-binding.md) — how numeric codes cross a language boundary

@@ -31,10 +31,12 @@ layers that wrap each other.
 | [Datatype State](datatype-state.md) | `DatatypeState` lifecycle, write access, sync intent states, and unsubscribe cleanup |
 | [Transaction and Rollback](transaction-and-rollback.md) | `TxRecord` structure, transaction lifecycle, and inverse-operation rollback |
 | [Counter](counter.md) | Cumulative `i64` arithmetic, wrapping semantics, and rollback by recorded inverse |
-| [Variable](variable.md) | LWW `Variable` datatype: JSON value contract, timestamp precedence, exact-restore rollback, and snapshot format |
+| [QValue](q-value.md) | Shared JSON representation, read and write results, decoding and conversion errors |
+| [Variable](variable.md) | Timestamp precedence, exact-restore rollback and snapshot format |
+| [List](list.md) | Ordered JSON elements, positional edits, transactions, and retained tombstones |
 | [Map](map.md) | Per-key LWW JSON values, public API, tombstones, rollback, and snapshots |
 | [Datatype Operation Complexity](operation-complexity.md) | How entry counts, key and value sizes, transactions and deletions affect operation costs |
-| [Snapshot Format](snapshot-format.md) | Common QTSN envelope, Counter/Variable schemas, Map and internal List blocks, compression, and validation |
+| [Snapshot Format](snapshot-format.md) | Common QTSN envelope, Counter/Variable schemas, Map and List blocks, compression, and validation |
 | [Connectivity](connectivity.md) | `Connectivity` trait, `NullConnectivity`, `LocalConnectivity`/`LocalDatatypeServer`, and `WiredInterceptor` |
 | [Handler System](handler-system.md) | `DatatypeHandler`, `HandlersManager`, priority-based async dispatch |
 | [Event Loop](event-loop.md) | Priority-based event processing, channel types, and exponential backoff behavior |

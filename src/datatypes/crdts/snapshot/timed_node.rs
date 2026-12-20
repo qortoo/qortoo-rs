@@ -1,9 +1,8 @@
 use super::SnapshotResult;
 use crate::{
-    SnapshotErrorReason,
+    QValue, SnapshotErrorReason,
     datatypes::crdts::{SnapshotHead, timed_node::TimedNode},
     types::{timestamp::Timestamp, uid::Cuid},
-    utils::json::JsonBytes,
 };
 
 impl TimedNode {
@@ -24,8 +23,8 @@ impl TimedNode {
         let ts = Timestamp::new(lamport, cuid);
         match (value, tombstone_sseq) {
             (Some(json), None) => {
-                let value = JsonBytes::try_from(json.as_bytes())
-                    .map_err(|_| SnapshotErrorReason::Invalid)?;
+                let value =
+                    QValue::try_from(json.as_bytes()).map_err(|_| SnapshotErrorReason::Invalid)?;
                 Ok(Self::live(ts, value))
             }
             (None, None) if head.is_none() => Ok(Self::tombstone(ts, None)),

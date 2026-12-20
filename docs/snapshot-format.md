@@ -1,6 +1,6 @@
 # Snapshot Format
 
-Snapshots encode a complete CRDT state for replacement on a receiving replica. Counter, Variable, Map and the internal List share a revision-one envelope. Each datatype defines its own uncompressed payload.
+Snapshots encode a complete CRDT state for replacement on a receiving replica. Counter, Variable, Map and List share a revision-one envelope. Each datatype defines its own uncompressed payload.
 
 This document owns the binary layout. [Connectivity](connectivity.md#the-bundled-backends) describes snapshot ownership and delivery, and [Error Handling](error-handling.md) describes encoding and decoding failures.
 
@@ -82,7 +82,7 @@ Lamport clocks are logical `u64` values.
 
 JSON values are stored as UTF-8 text containing exactly one valid JSON value. Validation preserves the original text, including whitespace and number spelling; it does not parse and reserialize a JSON object. A live JSON `null` is distinct from an absent Map value.
 
-Map and List writers borrow the original text from each live entry's validated `JsonBytes` without parsing it again. Readers validate every live value before installing the decoded state.
+Variable, Map and List writers borrow the original text from each validated `QValue` without parsing it again. Readers validate every live value before installing the decoded state.
 
 ## Counter payload
 
@@ -106,7 +106,7 @@ Kind `2` encodes one `SnapshotVariable` using the selected codec.
 
 The timestamp preserves LWW ordering after snapshot installation. A normal state requires `lamport > 0`; a nil CUID is allowed. The sole zero-Lamport state is the initial state: nil CUID and exactly the four bytes `null`. Whitespace around `null` does not satisfy that initial-state exception.
 
-Encoding and decoding both validate this invariant and the JSON. The codec must consume the complete raw payload.
+Encoding and decoding check this timestamp invariant. The decoder validates the incoming JSON before constructing a `QValue`. The codec must consume the complete raw payload.
 
 ## Map payload
 
@@ -176,7 +176,7 @@ In a subscription response, every tombstone must carry a deletion sequence in `1
 
 ## List payload
 
-Kind `4` stores the internal List in RGA link order, including tombstones. It uses the [Map payload](#map-payload) layout for counts, CUID bytes and length-prefixed blocks. An empty List has a 12-byte raw payload.
+Kind `4` stores List in RGA link order, including tombstones. It uses the [Map payload](#map-payload) layout for counts, CUID bytes and length-prefixed blocks. An empty List has a 12-byte raw payload.
 
 The writer walks each element's creation CUID and then its last modification CUID, assigning each distinct CUID an index on first use. A List can therefore have up to two CUIDs per retained element.
 

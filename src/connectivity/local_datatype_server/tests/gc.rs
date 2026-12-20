@@ -256,7 +256,7 @@ fn can_acknowledge_local_map_removes_across_lost_and_paginated_pulls() {
     let map = client.create_datatype(f.key.clone()).build_map().unwrap();
     map.transaction("seed", |map| {
         for key in ["x", "y", "z", "w"] {
-            map.put(key, &1)?;
+            map.put(key, 1)?;
         }
         Ok(())
     })
@@ -272,7 +272,7 @@ fn can_acknowledge_local_map_removes_across_lost_and_paginated_pulls() {
     let tag = "p".repeat(crate::defaults::DEFAULT_MAX_TRANSMISSION_BYTES as usize / 2 + 1);
     let write_peer = || {
         peer.transaction(tag.clone(), |map| {
-            map.put("peer", &1)?;
+            map.put("peer", 1)?;
             Ok(())
         })
         .unwrap();
@@ -313,8 +313,8 @@ fn can_acknowledge_local_map_removes_across_lost_and_paginated_pulls() {
     assert_eq!(approval("x"), None);
     write_peer(); // sseq 4, between the two local transactions
     map.transaction("replace", |map| {
-        map.put("y", &2)?;
-        map.put("z", &2)?;
+        map.put("y", 2)?;
+        map.put("z", 2)?;
         map.remove("z")?;
         Ok(())
     })
@@ -340,7 +340,7 @@ fn can_acknowledge_local_map_removes_across_lost_and_paginated_pulls() {
     assert_eq!(approval("z"), None);
 
     // The retry now covers remote 4, local 5, and remote 6 on the same page.
-    peer.put("tail", &1).unwrap();
+    peer.put("tail", 1).unwrap();
     peer.sync().unwrap();
     interceptor.set_after_pull(|pull| {
         assert_eq!(pull.checkpoint, CheckPoint::new(6, 3));
@@ -357,8 +357,8 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
     let writer = f.client("writer");
     let map = writer.create_datatype(f.key.clone()).build_map().unwrap();
     map.transaction("seed", |map| {
-        map.put("k", &1)?;
-        map.put("live", &true)?;
+        map.put("k", 1)?;
+        map.put("live", true)?;
         Ok(())
     })
     .unwrap();
@@ -372,10 +372,10 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
         .build_map()
         .unwrap();
     peer.sync().unwrap();
-    peer.put("k", &2).unwrap();
+    peer.put("k", 2).unwrap();
 
     map.transaction("delete", |map| {
-        map.put("k", &3)?;
+        map.put("k", 3)?;
         map.remove("k")?;
         Ok(())
     })
@@ -418,7 +418,7 @@ fn can_collect_a_map_delete_after_a_pending_older_put_is_drained() {
     assert_eq!(fresh.to_json().unwrap(), serde_json::json!({"live": true}));
 
     let before_recreation = server.read().synced.lamport;
-    map.put("k", &4).unwrap();
+    map.put("k", 4).unwrap();
     map.sync().unwrap();
     let recreation = server.read().synced.history.back().unwrap().clone();
     assert!(recreation.operations[0].lamport > before_recreation);
@@ -459,20 +459,20 @@ fn can_fence_a_retired_map_writer_after_collection_and_recover_from_a_snapshot()
     let f = TestFixture::new(get_test_ids!());
     let client = f.client("writer");
     let map = client.create_datatype(&f.key).build_map().unwrap();
-    map.put("k", &1).unwrap();
+    map.put("k", 1).unwrap();
     map.sync().unwrap();
 
     let peer_client = f.client("retired");
     let peer = peer_client.subscribe_datatype(&f.key).build_map().unwrap();
     peer.sync().unwrap();
-    peer.put("k", &2).unwrap();
+    peer.put("k", 2).unwrap();
     let server = f.server();
     let wired = server
         .read()
         .get_wired_datatype(&peer_client.get_cuid())
         .unwrap();
     map.transaction("delete", |map| {
-        map.put("k", &3)?;
+        map.put("k", 3)?;
         map.remove("k")?;
         Ok(())
     })
@@ -551,11 +551,14 @@ fn can_fence_a_retired_map_writer_after_collection_and_recover_from_a_snapshot()
         assert_eq!(backend.synced.crdt.logical_state_bytes(), 0);
     }
 
-    peer.put("k", &4).unwrap();
+    peer.put("k", 4).unwrap();
     peer.sync().unwrap();
     assert!(server.read().synced.lamport > clock);
     map.sync().unwrap();
-    assert_eq!(map.get::<i32>("k").unwrap(), Some(4));
+    assert_eq!(
+        map.get("k").map(|v| v.deserialize::<i32>().unwrap()),
+        Some(4)
+    );
 }
 
 #[test]
@@ -565,7 +568,7 @@ fn can_collect_only_map_deletes_acknowledged_by_a_readonly_peer() {
     let map = client.create_datatype(&f.key).build_map().unwrap();
     map.transaction("seed", |map| {
         for key in ["a", "b", "keep"] {
-            map.put(key, &1)?;
+            map.put(key, 1)?;
         }
         Ok(())
     })
@@ -614,5 +617,8 @@ fn can_collect_only_map_deletes_acknowledged_by_a_readonly_peer() {
     map.sync().unwrap();
     assert_eq!(server.read().synced.sseq_gc_safe, 3);
     assert_eq!(map.get_state_bytes(), live_bytes);
-    assert_eq!(map.get::<i32>("keep").unwrap(), Some(1));
+    assert_eq!(
+        map.get("keep").map(|v| v.deserialize::<i32>().unwrap()),
+        Some(1)
+    );
 }

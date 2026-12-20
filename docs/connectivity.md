@@ -72,9 +72,9 @@ information and the server options stay fixed for the lifetime of the collection
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `max_state_bytes` | 0 | Inclusive logical state size per datatype, counting Map tombstones |
+| `max_state_bytes` | 0 | Inclusive logical state size per datatype, counting Map and List tombstones |
 | `max_key_bytes` | 0 | Inclusive UTF-8 byte size of an individual Map key |
-| `max_value_bytes` | 0 | Inclusive uncompressed JSON byte size of an individual Map value |
+| `max_value_bytes` | 0 | Inclusive uncompressed JSON byte size of each Map value or List element |
 | `forbidden_keys` | Empty | Map keys disallowed by exact, whole-string match |
 | `max_snapshot_bytes` | 10,000,000 | Inclusive encoded snapshot size, including the header |
 | `max_transmission_bytes` | 4,000,000 | Byte limit for a batch of transactions. A single transaction may exceed it |
@@ -84,21 +84,11 @@ transmission batch target. The client decoder applies its own input limit to eac
 received snapshot. Zero disables a state, key, or value limit. When
 enabled, state limits must be at least 10,000 bytes and key and value limits must
 each be at least 10 bytes. Opening the client makes this configuration available to it.
-The client checks Map Put keys and values on each operation and checks the logical state
-size at transaction commit. A datatype already over its state limit may commit a
+The client checks keys and values on each Map Put and each value in a List insert or update. It checks logical state size at transaction commit. A datatype already over its state limit may commit a
 transaction that strictly reduces its size. Map reads and removes can use forbidden keys.
 Removes still count the resulting tombstones toward the state size.
 
-By default, the local backend applies the same checks to every new transaction in its
-candidate state, including writes merged with changes from other clients. Set
-`LocalCollectionOptions::validate_writes` to `false` to skip server checks on Map Put
-keys and values, including forbidden keys. Set `validate_state_size` to `false` to
-skip the server's logical state size check. Client write checks and server protocol
-validation still apply. The backend publishes the batch only if every transaction
-passes the applicable checks. A rejected batch leaves the client's pending writes
-and sync progress in place for retry. Later transactions stay behind the rejected ones
-until the server can accept them. Already accepted remote transactions and snapshots
-bypass write admission.
+By default, the local backend applies the same checks to every new transaction in its candidate state, including writes merged with changes from other clients. Set `LocalCollectionOptions::validate_writes` to `false` to skip server checks on Map Put keys and values, including forbidden keys, and on List insert and update values. Set `validate_state_size` to `false` to skip the server's logical state size check. Client write checks and server protocol validation still apply. The backend publishes the batch only if every transaction passes the applicable checks. A rejected batch leaves the client's pending writes and sync progress in place for retry. Later transactions stay behind the rejected ones until the server can accept them. Already accepted remote transactions and snapshots bypass write admission.
 
 The backend encodes a snapshot when a client subscribes. The complete frame must fit
 both `max_snapshot_bytes` and the default `SnapshotLimits::max_frame_bytes`. The raw

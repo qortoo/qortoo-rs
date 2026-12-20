@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{ListCrdt, ListRollbackAction};
 use crate::{
-    DatatypeError,
+    DatatypeError, QValue,
     datatypes::{
         common::ReturnType,
         crdts::{Crdt, OperationExecutor, tests::permutations},
@@ -11,15 +11,14 @@ use crate::{
     types::{
         element_id::ElementId, operation_context::OperationContext, timestamp::Timestamp, uid::Cuid,
     },
-    utils::json::JsonBytes,
 };
 
 fn timestamp(writer: u8, clock: u64) -> Timestamp {
     Timestamp::new(clock, &Cuid::try_from(format!("{writer:016}")).unwrap())
 }
 
-fn json(value: &str) -> JsonBytes {
-    JsonBytes::try_from(Arc::from(value.as_bytes())).unwrap()
+fn json(value: &str) -> QValue {
+    QValue::try_from(Arc::from(value.as_bytes())).unwrap()
 }
 
 fn apply(
@@ -374,7 +373,7 @@ fn can_dispatch_list_writes_return_previous_values_and_roll_back_in_reverse() {
     };
     assert_eq!(values.len(), initial.len());
     for (value, original) in values.iter().zip(&initial) {
-        assert!(Arc::ptr_eq(value, original.as_shared()));
+        assert!(Arc::ptr_eq(value.as_shared(), original.as_shared()));
     }
     let (previous, remove) = local(&mut crdt, Operation::new_list_remove(vec![id(1)]), 3)
         .unwrap()
@@ -741,13 +740,11 @@ fn can_continue_the_writer_clock_after_an_empty_list_snapshot() {
         types::checkpoint::CheckPoint,
         utils::test_utils::snapshot_write_options,
     };
-    // Until List registration, supply the internal CRDT directly to the shared receiver.
     let mut receiver = MutableDatatype::new(
-        new_attribute!(DataType::Map),
+        new_attribute!(DataType::List),
         Default::default(),
         Default::default(),
     );
-    receiver.crdt = Crdt::List(ListCrdt::default());
     let writer = receiver.op_id.cuid.clone();
     let bytes = receiver
         .crdt

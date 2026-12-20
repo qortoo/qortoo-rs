@@ -1,17 +1,13 @@
-use std::{
-    fmt::{Debug, Display, Formatter},
-    sync::Arc,
-};
+use std::fmt::{Debug, Display, Formatter};
 
 use crate::{
-    DatatypeError,
+    DatatypeError, QValue,
     datatypes::{
         common::ReturnType,
         crdts::{LocalOperationOutcome, OperationExecutor},
     },
     errors::{datatypes::InternalReason, messages::datatype as datatype_msg},
     types::{operation_context::OperationContext, timestamp::Timestamp},
-    utils::json::validate_json_str,
 };
 
 pub(super) const INITIAL_VALUE: &[u8] = b"null";
@@ -29,28 +25,30 @@ pub(crate) enum VariableRollbackAction {
 
 #[derive(PartialEq, Eq)]
 pub struct VariableCrdt {
-    value: Arc<[u8]>,
+    value: QValue,
     ts: Timestamp,
 }
 
 impl Default for VariableCrdt {
     fn default() -> Self {
-        Self::new(INITIAL_VALUE, &Timestamp::initial())
+        Self::new(
+            INITIAL_VALUE.try_into().expect("null is valid JSON"),
+            &Timestamp::initial(),
+        )
     }
 }
 
 impl VariableCrdt {
-    pub(super) fn new(value: &[u8], ts: &Timestamp) -> Self {
+    pub(super) fn new(value: QValue, ts: &Timestamp) -> Self {
         Self {
-            value: value.into(),
+            value,
             ts: ts.clone(),
         }
     }
 
     pub(super) fn validate_state(&self) -> Option<&str> {
-        let value = validate_json_str(self.value()).ok()?;
         if self.ts.lamport() > 0 || (self.ts.is_initial() && self.value() == INITIAL_VALUE) {
-            return Some(value);
+            return Some(self.value.as_str());
         }
         None
     }
@@ -61,8 +59,8 @@ impl VariableCrdt {
 
     /// Returns the winning JSON payload as a shared handle, so a reader can drop the
     /// datatype lock before decoding without copying the payload bytes.
-    pub(crate) fn shared_value(&self) -> Arc<[u8]> {
-        Arc::clone(&self.value)
+    pub(crate) fn shared_value(&self) -> QValue {
+        self.value.clone()
     }
 
     pub(crate) fn timestamp(&self) -> &Timestamp {
@@ -80,7 +78,7 @@ impl VariableCrdt {
         let previous = std::mem::replace(
             self,
             Self {
-                value: Arc::clone(value),
+                value: value.clone(),
                 ts: context.timestamp().clone(),
             },
         );
@@ -101,7 +99,7 @@ impl OperationExecutor for VariableCrdt {
             )
             .into_error());
         };
-        let previous_value = Arc::clone(&previous.value);
+        let previous_value = previous.value.clone();
 
         Ok(LocalOperationOutcome::new(
             ReturnType::Variable(previous_value),

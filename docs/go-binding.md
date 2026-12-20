@@ -90,7 +90,7 @@ the output buffer untouched. What passes validation is never reparsed or reseria
 either side of the boundary, so property order, number formatting, and string escapes survive a
 round trip exactly. Nothing about this representation is specific to Rust or to any one
 binding's own serialization format — the same bytes must be readable by whichever encoder or
-decoder a binding's own language provides. See [`docs/variable.md`](variable.md) for the value
+decoder a binding's own language provides. See [QValue](q-value.md) for the value
 contract this buffer carries.
 
 ABI 1.2 exposes Map creation, subscription, length, raw JSON entry operations,
@@ -260,7 +260,7 @@ re-linking rather than swapping a shared object at deploy time.
 - [`docs/architecture.md`](architecture.md) — the Rust layer stack this boundary sits in front of
 - [`docs/error-handling.md`](error-handling.md) — the error taxonomy whose codes cross this boundary unchanged
 - [`docs/event-loop.md`](event-loop.md) — why a request's trace context has to travel with the request itself
-- [`docs/variable.md`](variable.md) — the value contract the raw buffer entry points carry
+- [QValue](q-value.md) — the value contract the raw buffer entry points carry
 - [`docs/handler-system.md`](handler-system.md) — the handler contract this boundary bridges to a foreign callback
 - [`docs/datatype-state.md`](datatype-state.md) — the lifecycle values exposed through the shared handle
 - [`docs/performance.md`](performance.md) — central public-API latency measurements for Rust and Go

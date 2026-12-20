@@ -14,7 +14,7 @@ is defined in its own document, linked from here.
 | Client | An SDK handle scoped to one collection, with its own client identity (CUID) |
 | Collection | A named set of datatypes on a server, with a namespace for their keys |
 | Connectivity | The client-side layer that provides access to a synchronization backend and manages any transport connections it uses |
-| Datatype | One replicated value — a `Counter`, `Variable`, or `Map` — addressed by key within a collection |
+| Datatype | One replicated value — a `Counter`, `Variable`, `Map`, or `List` — addressed by key within a collection |
 | Datatype table | The client's map from key to live datatype, so one key yields one instance |
 | Layer | One of the five responsibilities every datatype is composed from, listed below |
 | Mutable state | The per-datatype state that changes as operations execute and sync completes, guarded by a single lock |
@@ -86,7 +86,7 @@ flowchart TD
     CONN["Connectivity backend<br/>can be shared by clients"]
 
     subgraph Datatype["One datatype"]
-        API["Public API: Counter / Variable / Map"]
+        API["Public API: Counter / Variable / Map / List"]
         TX["Transactional layer"]
         MUT["Mutable state<br/>single lock"]
         CRDT["CRDT state machine"]

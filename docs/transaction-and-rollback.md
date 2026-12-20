@@ -86,9 +86,7 @@ another handle can observe values written by a transaction that has not committe
 
 **Calls during a transaction callback.**
 
-A **handle** is a `Counter`, `Variable`, or `Map` value used to access a datatype. Cloning it
-shares the same local value and state. Each handle also carries a transaction context,
-which determines whether a write joins the active transaction.
+A **handle** is a `Counter`, `Variable`, `Map`, or `List` value used to access a datatype. Cloning it shares the same local value and state. Each handle also carries a transaction context, which determines whether a write joins the active transaction.
 
 The diagram distinguishes handles by how they were obtained:
 
@@ -426,11 +424,7 @@ releases its mutable-state lock before transaction cleanup takes it again to com
 begins.** A local transaction that finishes without applying anything has nothing to restore,
 and capturing at admission would make every empty transaction carry a snapshot it never uses.
 
-**Each CRDT owns its rollback action type.** Counter, Variable, Map and the internal List implement
-`OperationExecutor`. `apply_local` returns `LocalOperationOutcome<Self::Rollback>` on success.
-`apply_remote` returns an optional `Self::Rollback`. The same implementation accepts
-that type in `apply_rollback`. The `Crdt` enum wraps concrete actions in
-`RollbackAction` for storage and checks the variant when dispatching rollback.
+**Each CRDT owns its rollback action type.** Counter, Variable, Map and List implement `OperationExecutor`. `apply_local` returns `LocalOperationOutcome<Self::Rollback>` on success. `apply_remote` returns an optional `Self::Rollback`. The same implementation accepts that type in `apply_rollback`. The `Crdt` enum wraps concrete actions in `RollbackAction` for storage and checks the variant when dispatching rollback.
 
 **Some operations restore rather than invert.** An increment can be undone by adding its
 inverse, but a last-writer-wins assignment cannot: the new value carries no trace of what it
@@ -449,12 +443,7 @@ Implement the three methods of `OperationExecutor` on the concrete CRDT.
    state changes, including changes to deletion metadata alone.
 3. Rollback restores the previous state. Callers replay actions in reverse order.
 
-Transaction boundaries belong to `Crdt`. The server uses one rollback log per Push batch
-and stages its clock separately. On the receiving client, the internal List applies
-one remote transaction atomically because later operations can refer to elements
-created earlier in the same transaction. A failure restores the List and leaves the
-clock at its previous value. Counter, Variable and Map retain their existing
-per-operation progress on a failed remote transaction.
+Transaction boundaries belong to `Crdt`. The server uses one rollback log per Push batch and stages its clock separately. On the receiving client, List applies one remote transaction atomically because later operations can refer to elements created earlier in the same transaction. A failure restores the List and leaves the clock at its previous value. Counter, Variable and Map retain their existing per-operation progress on a failed remote transaction.
 
 ## Code Map
 
@@ -505,8 +494,9 @@ per-operation progress on a failed remote transaction.
 Local execution distinguishes applied operations from no-ops. A no-op returns its result
 without recording an operation or rollback action or advancing the operation ID. A transaction
 containing only no-ops adds no push batch or push event. Map uses this for missing-key Removes;
-see [Map](map.md). The shared `with_local_operation_as_tx` boundary also permits validation
-and previous-value conversion under the same mutable write lock as execution.
+see [Map](map.md). The shared `with_local_operation_as_tx` boundary lets List resolve positions under the same mutable write lock as execution.
+
+Variable, Map and List writes return [previous JSON values](q-value.md) without decoding them. A later conversion error does not undo a successful operation on its own. Propagating the error from a transaction callback rolls back the batch, including that operation.
 
 ## Related Concepts
 

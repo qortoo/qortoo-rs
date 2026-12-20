@@ -1,7 +1,7 @@
 use std::{collections::HashMap, num::NonZeroUsize};
 
 use super::timed_node::TimedNode;
-use crate::types::element_id::ElementId;
+use crate::{QValue, types::element_id::ElementId};
 
 /// One-based so an optional link fits in one machine word. Slots never leave the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,11 +96,11 @@ impl ListArena {
     }
 
     /// Seek from the nearer visible end, then yield the range in forward order.
-    pub(super) fn visible_ids(
+    pub(super) fn visible_entries(
         &self,
         pos: usize,
         live_count: usize,
-    ) -> impl Iterator<Item = &ElementId> {
+    ) -> impl Iterator<Item = (&ElementId, &QValue)> {
         let from_tail = live_count - 1 - pos;
         let (start, skip) = if pos <= from_tail {
             (self.head, pos)
@@ -111,9 +111,8 @@ impl ListArena {
             (start, 0)
         };
         self.entries_from_slot(start)
-            .filter(|(_, entry)| entry.node.v.is_some())
+            .filter_map(|(_, entry)| Some((&entry.id, entry.node.v.as_ref()?)))
             .skip(skip)
-            .map(|(_, entry)| &entry.id)
     }
 
     pub(super) fn reserve(&mut self, count: usize) {

@@ -562,7 +562,7 @@ fn can_configure_server_collection_checks_independently(
         .unwrap();
     let map = client.create_datatype("map").build_map().unwrap();
     assert!(matches!(
-        map.put("forbidden", &1),
+        map.put("forbidden", 1),
         Err(DatatypeError::CollectionPolicyViolation(_))
     ));
 

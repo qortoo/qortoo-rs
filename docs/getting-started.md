@@ -49,8 +49,7 @@ merges by keeping whichever write has the greater timestamp, so it can hold any 
 value — but a concurrent write to it doesn't accumulate, it gets replaced. Reach for `Variable`
 when what you're storing isn't a running total.
 
-`Variable` stores one JSON value with last-writer-wins semantics. It starts out holding JSON
-`null`; any `serde`-serializable type round-trips through `set`/`get` after that:
+`Variable` stores one JSON value with last-writer-wins semantics. The initial value is JSON `null`. Call `get()` to share the stored `QValue` and `deserialize` to decode it.
 
 ```rust
 use qortoo::Client;
@@ -64,13 +63,13 @@ let name = client
     .create_datatype("my-name")
     .build_variable()
     .unwrap();
-assert_eq!(name.get::<Value>().unwrap(), Value::Null);
+assert_eq!(name.get().to_value().unwrap(), Value::Null);
 
-name.set(&"ada").unwrap();
-assert_eq!(name.get::<String>().unwrap(), "ada");
+name.set("ada").unwrap();
+assert_eq!(name.get().deserialize::<String>().unwrap(), "ada");
 ```
 
-See [Variable](variable.md) for the JSON contract, timestamp precedence, and snapshot format.
+See [QValue](q-value.md) for the JSON contract and [Variable](variable.md) for timestamp precedence and snapshot format.
 
 ## Syncing two clients
 

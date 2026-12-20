@@ -28,6 +28,9 @@ pub enum DataType {
     /// CRDT map storing JSON values with per-key last-writer-wins semantics
     #[display("Map")]
     Map = 2,
+    /// Ordered sequence of independently editable JSON elements.
+    #[display("List")]
+    List = 3,
 }
 
 /// Represents the lifecycle state and write-access control of a datatype.

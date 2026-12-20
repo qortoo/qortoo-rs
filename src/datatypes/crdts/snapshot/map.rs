@@ -7,10 +7,9 @@ use super::{
     wire::{read_size, take_bytes, write_size},
 };
 use crate::{
-    SnapshotCodecKind, SnapshotErrorReason,
+    QValue, SnapshotCodecKind, SnapshotErrorReason,
     datatypes::crdts::{SnapshotHead, map_crdt::MapCrdt, timed_node::TimedNode},
     types::uid::Cuid,
-    utils::json::JsonBytes,
 };
 
 impl SnapshotCodec for MapCrdt {
@@ -93,7 +92,7 @@ impl MapCrdt {
                     lamport: entry.ts.lamport(),
                     cuid_index: cuid_indices[&entry.ts.cuid().to_bytes()],
                     tombstone_sseq: entry.tombstone_sseq,
-                    value: entry.v.as_ref().map(JsonBytes::as_str),
+                    value: entry.v.as_ref().map(QValue::as_str),
                 };
                 used += 1;
             }

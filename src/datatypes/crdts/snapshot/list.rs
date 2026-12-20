@@ -5,10 +5,9 @@ use super::{
     wire::{read_size, take_bytes, write_size},
 };
 use crate::{
-    SnapshotCodecKind, SnapshotErrorReason,
+    QValue, SnapshotCodecKind, SnapshotErrorReason,
     datatypes::crdts::{list_crdt::ListCrdt, timed_node::TimedNode},
     types::{element_id::ElementId, timestamp::Timestamp, uid::Cuid},
-    utils::json::JsonBytes,
 };
 
 #[cfg_attr(feature = "snapshot-bitcode", derive(bitcode::Encode, bitcode::Decode))]
@@ -51,7 +50,7 @@ impl SnapshotCodec for ListCrdt {
                     ordinal: id.ordinal(),
                     current_lamport: node.ts.lamport(),
                     current_cuid_index: indices[&node.ts.cuid().to_bytes()],
-                    value: node.v.as_ref().map(JsonBytes::as_str),
+                    value: node.v.as_ref().map(QValue::as_str),
                     tombstone_sseq: node.tombstone_sseq,
                 };
             }

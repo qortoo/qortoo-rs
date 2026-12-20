@@ -30,7 +30,13 @@ impl SnapshotCodec for VariableCrdt {
             dto.lamport,
             &Cuid::from_bytes(&dto.cuid).map_err(|_| SnapshotErrorReason::Invalid)?,
         );
-        let candidate = VariableCrdt::new(dto.value.as_bytes(), &ts);
+        let candidate = VariableCrdt::new(
+            dto.value
+                .as_bytes()
+                .try_into()
+                .map_err(|_| SnapshotErrorReason::Invalid)?,
+            &ts,
+        );
         candidate
             .validate_state()
             .ok_or(SnapshotErrorReason::Invalid)?;

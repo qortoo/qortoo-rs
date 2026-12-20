@@ -6,13 +6,13 @@ use std::{
 use derive_more::Display;
 
 use super::{OperationBody, OperationBodyProperties};
-use crate::{operations::Operation, utils::json::JsonBytes};
+use crate::{QValue, operations::Operation};
 
 #[derive(Clone, Display, PartialEq, Eq)]
 #[display("(key_size:{}, value_size:{})", key.len(), value.len())]
 pub struct MapPutBody {
     pub key: Arc<str>,
-    pub(crate) value: JsonBytes,
+    pub(crate) value: QValue,
 }
 
 #[derive(Clone, Display, PartialEq, Eq)]
@@ -59,7 +59,7 @@ impl OperationBodyProperties for MapRemoveBody {
 }
 
 impl Operation {
-    pub(crate) fn new_map_put(key: Arc<str>, value: JsonBytes) -> Self {
+    pub(crate) fn new_map_put(key: Arc<str>, value: QValue) -> Self {
         Self::new(OperationBody::MapPut(MapPutBody { key, value }))
     }
 

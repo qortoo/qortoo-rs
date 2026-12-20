@@ -1,13 +1,9 @@
-use std::{
-    fmt::{Debug, Formatter},
-    sync::Arc,
-};
+use std::fmt::{Debug, Formatter};
 
 use crate::{
-    DatatypeError,
+    DatatypeError, QValue,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     types::timestamp::Timestamp,
-    utils::json::JsonBytes,
 };
 
 /// Logical metadata cost, including the reservation for GC approval.
@@ -16,14 +12,14 @@ const LOGICAL_OVERHEAD_BYTES: u64 = 42;
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct TimedNode {
     pub(super) ts: Timestamp,
-    pub(super) v: Option<JsonBytes>,
+    pub(super) v: Option<QValue>,
     // Verified deletion sequence. Map tracks the winning deletion, while
     // List retains the highest accepted sequence for a permanently deleted ID.
     pub(super) tombstone_sseq: Option<u64>,
 }
 
 impl TimedNode {
-    pub(super) fn live(ts: Timestamp, value: JsonBytes) -> Self {
+    pub(super) fn live(ts: Timestamp, value: QValue) -> Self {
         Self {
             ts,
             v: Some(value),
@@ -39,8 +35,8 @@ impl TimedNode {
         }
     }
 
-    pub(super) fn shared_value(&self) -> Option<Arc<[u8]>> {
-        self.v.as_ref().map(|v| v.as_shared().clone())
+    pub(super) fn shared_value(&self) -> Option<QValue> {
+        self.v.clone()
     }
 
     pub(super) fn value_len(&self) -> usize {

@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use dyn_fmt::AsStrFormatExt;
 
 use crate::{
-    Client, ClientError, Counter, DataType, DatatypeHandler, DatatypeState, Map, Variable,
+    Client, ClientError, Counter, DataType, DatatypeHandler, DatatypeState, List, Map, Variable,
     datatypes::{datatype_set::DatatypeSet, option::DatatypeOption},
     errors::{messages::client as msg, with_err_out},
     utils::name_validator::is_valid_datatype_key,
@@ -18,7 +18,7 @@ use crate::{
 /// - [`Client::subscribe_or_create_datatype`] accepts either outcome.
 ///
 /// Finish registration with [`build_counter`](Self::build_counter),
-/// [`build_variable`](Self::build_variable), or [`build_map`](Self::build_map).
+/// [`build_variable`](Self::build_variable), [`build_map`](Self::build_map), or [`build_list`](Self::build_list).
 /// These methods validate the datatype key and register the handle locally.
 /// The backend processes the request during synchronization.
 /// A datatype key must be 1 to 255 bytes long, contain no NUL bytes, and
@@ -125,6 +125,20 @@ impl<'c> DatatypeBuilder<'c> {
         Ok(self
             .build(DataType::Map)?
             .into_map()
+            .expect("DatatypeSet must match the requested type"))
+    }
+
+    /// Registers a [`List`] with the builder's client.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ClientError::FailedToSubscribeOrCreateDatatype`] if the key
+    /// is invalid or the client already manages that key, or
+    /// [`ClientError::ClientNotOpen`] if the client has not been opened.
+    pub fn build_list(self) -> Result<List, ClientError> {
+        Ok(self
+            .build(DataType::List)?
+            .into_list()
             .expect("DatatypeSet must match the requested type"))
     }
 
@@ -347,9 +361,6 @@ mod tests_datatype_builder {
             .build_variable()
             .unwrap();
         assert_eq!(variable.get_type(), crate::DataType::Variable);
-        assert_eq!(
-            variable.get::<serde_json::Value>().unwrap(),
-            serde_json::Value::Null
-        );
+        assert_eq!(variable.get().to_value().unwrap(), serde_json::Value::Null);
     }
 }

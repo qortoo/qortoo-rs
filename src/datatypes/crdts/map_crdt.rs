@@ -8,12 +8,11 @@ use super::{
     LocalOperationOutcome, OperationExecutor, crdt::GarbageCollect, timed_node::TimedNode,
 };
 use crate::{
-    DatatypeError,
+    DatatypeError, QValue,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::transaction::Transaction,
     types::{operation_context::OperationContext, timestamp::Timestamp},
-    utils::json::JsonBytes,
 };
 
 #[derive(Default, PartialEq, Eq)]
@@ -54,7 +53,7 @@ impl MapCrdt {
         self.entries.get(key).is_some_and(|entry| entry.v.is_some())
     }
 
-    pub(crate) fn shared_live_entries(&self) -> Vec<(Arc<str>, Arc<[u8]>)> {
+    pub(crate) fn shared_live_entries(&self) -> Vec<(Arc<str>, QValue)> {
         let mut entries = Vec::with_capacity(self.live_count);
         entries.extend(
             self.entries
@@ -69,7 +68,7 @@ impl MapCrdt {
         self.live_count == 0
     }
 
-    pub fn shared_value(&self, key: &str) -> Option<Arc<[u8]>> {
+    pub fn shared_value(&self, key: &str) -> Option<QValue> {
         self.entries.get(key).and_then(TimedNode::shared_value)
     }
 
@@ -139,7 +138,7 @@ impl MapCrdt {
     fn put(
         &mut self,
         key: Arc<str>,
-        value: JsonBytes,
+        value: QValue,
         ts: &Timestamp,
     ) -> Result<Option<TimedNode>, DatatypeError> {
         self.replace(key, Some(TimedNode::live(ts.clone(), value)))

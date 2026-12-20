@@ -156,7 +156,7 @@ pub unsafe extern "C" fn qortoo_map_put_raw(
                 let Some(json) = bytes_arg(data, len, "data", err_out) else {
                     return Ok(None);
                 };
-                map.put_raw(key, json)
+                map.put(key, qortoo::QJson(json))
             },
         )
     }
@@ -181,7 +181,7 @@ pub unsafe extern "C" fn qortoo_map_get_raw(
             value_out,
             "value_out",
             err_out,
-            |map, key| Ok(map.get_raw(key)),
+            |map, key| Ok(map.get(key)),
         )
     }
 }
@@ -205,7 +205,7 @@ pub unsafe extern "C" fn qortoo_map_remove_raw(
             previous_out,
             "previous_out",
             err_out,
-            Map::remove_raw,
+            Map::remove,
         )
     }
 }
@@ -217,7 +217,7 @@ unsafe fn with_entry(
     out: *mut QortooOwnedBytes,
     out_name: &str,
     err_out: *mut QortooError,
-    apply: impl FnOnce(&Map, &str) -> Result<Option<Box<[u8]>>, DatatypeError>,
+    apply: impl FnOnce(&Map, &str) -> Result<Option<qortoo::QValue>, DatatypeError>,
 ) {
     unsafe {
         clear_err(err_out);
@@ -246,7 +246,7 @@ unsafe fn with_entry(
                 return;
             };
             match apply(map, key) {
-                Ok(Some(bytes)) => *out = into_owned_bytes(bytes),
+                Ok(Some(value)) => *out = into_owned_bytes(value.as_bytes()),
                 Ok(None) => {}
                 Err(err) => set_err(err_out, err.code(), &err.to_string()),
             }

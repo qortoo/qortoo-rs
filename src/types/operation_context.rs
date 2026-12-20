@@ -1,14 +1,13 @@
 use std::{cmp::Ordering, sync::Arc};
 
 use crate::{
-    DatatypeError,
+    DatatypeError, QValue,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::{Operation, body::OperationBody},
     types::{timestamp::Timestamp, uid::Cuid},
-    utils::json::JsonBytes,
 };
 
-type MapInput<'a> = (&'a Arc<str>, Option<&'a JsonBytes>);
+type MapInput<'a> = (&'a Arc<str>, Option<&'a QValue>);
 
 /// Execution-time view of an operation and its complete precedence metadata.
 ///
@@ -56,7 +55,7 @@ impl<'a> OperationContext<'a> {
         }
     }
 
-    pub(crate) fn variable_input(&self) -> Result<&'a Arc<[u8]>, DatatypeError> {
+    pub(crate) fn variable_input(&self) -> Result<&'a QValue, DatatypeError> {
         match self.body() {
             OperationBody::VariableSet(body) => Ok(&body.value),
             _ => Err(

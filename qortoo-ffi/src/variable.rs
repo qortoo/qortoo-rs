@@ -161,8 +161,8 @@ pub unsafe extern "C" fn qortoo_variable_set_raw(
             let Some(json) = bytes_arg(data, len, "data", err_out) else {
                 return;
             };
-            match inner.set_raw(json) {
-                Ok(previous) => *previous_out = into_owned_bytes(previous),
+            match inner.set(qortoo::QJson(json)) {
+                Ok(previous) => *previous_out = into_owned_bytes(previous.as_bytes()),
                 Err(e) => set_err(err_out, e.code(), &e.to_string()),
             }
         })
@@ -190,7 +190,7 @@ pub unsafe extern "C" fn qortoo_variable_get_raw(
             let Some(value_out) = require_owned_out(value_out, "value_out", err_out) else {
                 return;
             };
-            *value_out = into_owned_bytes(inner.get_raw());
+            *value_out = into_owned_bytes(inner.get().as_bytes());
         })
     }
 }

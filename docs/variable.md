@@ -1,13 +1,23 @@
 # Variable
 
-A variable holds one JSON value and resolves concurrent writes by last-writer-wins: every
-write carries a timestamp, and whichever timestamp is greatest is what every replica ends up
-holding. It is the first Qortoo datatype whose payload is application-defined data rather than
-a fixed numeric state, so it also establishes the SDK's language-neutral value contract —
-exactly one UTF-8 JSON value, carried byte-for-byte. This document owns that contract and the
-LWW rules built on it. Everything a variable shares with other datatypes — local transactions,
-the push buffer, synchronization, handlers — is defined in [`docs/architecture.md`](architecture.md)
-and [`docs/transaction-and-rollback.md`](transaction-and-rollback.md).
+A variable holds one [JSON value](q-value.md) and resolves concurrent writes by last-writer-wins. The write with the greatest timestamp wins on every replica. See [architecture](architecture.md) for synchronization and handlers and [transactions](transaction-and-rollback.md) for local rollback.
+
+```rust
+use qortoo::{Client, QJson, QValue};
+
+let client = Client::builder("example", "editor").build_and_open()?;
+let variable = client.create_datatype("score").build_variable()?;
+variable.set(QJson(" 42 "))?;
+// 42
+let previous: QValue = variable.set(100)?;
+// 100
+assert_eq!(previous.as_str(), " 42 ");
+variable.set(previous)?;
+// 42
+let current = variable.get();
+assert_eq!(current.deserialize::<u32>()?, 42);
+assert_eq!(current.as_bytes(), b" 42 ");
+```
 
 ## Model
 
@@ -20,46 +30,24 @@ and [`docs/transaction-and-rollback.md`](transaction-and-rollback.md).
 | Exact restore | A rollback that reinstates a captured prior winning state, rather than inverting an operation |
 | Snapshot | The binary encoding of the winning state given to a new subscriber |
 
-A variable always has a value — there is no absent or unset state — and it always has exactly
-one. The value contract exists because a variable's payload is opaque to the SDK: unlike a
-counter, whose state is one integer the SDK itself defines, a variable's state is whatever the
-application put there, so the SDK needs one representation every language can produce and
-consume without agreeing on anything else.
+A variable always holds one value, even before the first write.
 
 ```mermaid
 flowchart TD
-    App["set&lt;T&gt;(value) / get&lt;T&gt;()<br/>set_raw(bytes) / get_raw()"]
+    App["set(value) / set(QJson(bytes))<br/>get()"]
     VAL["value contract:<br/>encode / validate / decode"]
     OP["wire operation:<br/>opaque JSON bytes"]
     CRDT["winning state:<br/>value + timestamp"]
 
     App -->|encode or validate at the boundary| VAL
     VAL --> OP --> CRDT
-    CRDT -->|decode at the boundary| VAL
+    CRDT -->|share current or previous QValue| VAL
     VAL --> App
 ```
 
 ## Rules and Guarantees
 
-**The value contract.** A stored value is always exactly one UTF-8 JSON value. Once accepted,
-it is kept byte-for-byte — the SDK never reparses and re-emits it — so property order and
-number formatting survive exactly as written. Because last-writer-wins compares only
-timestamps, two payloads that are semantically equal but byte-different are simply two
-different writes; nothing needs canonicalizing for correctness.
-
-**What fails at the boundary, and when.** A value that does not implement Rust's
-serialization trait is a compile-time error, not a runtime one — the type system refuses it
-before any conversion runs. A value that does implement it but cannot become a single JSON
-value fails at encoding time with a conversion error, before any operation is created and
-without changing the variable: a map keyed by something that cannot become a JSON string, such
-as a tuple or a struct, is the case this SDK exercises. A map keyed by a string, a number, or a
-boolean succeeds — those key types convert to their string form. Bytes handed to the raw entry
-point fail the same way if they are not exactly one well-formed UTF-8 JSON value.
-
-**Numbers with no exact JSON representation are not rejected.** A floating-point value that
-JSON cannot express, such as one produced by a division by zero, encodes successfully as JSON
-`null` rather than failing. This means encoding is not a strict correctness fence for every
-input; a value that reaches `set` in that state is stored as `null` with no error.
+**Value comparison.** The timestamp determines which write wins. For equal timestamps, the variable compares the [original JSON bytes](q-value.md#json-representation) to detect conflicting payloads.
 
 **The initial value and the reserved zero timestamp.** A variable starts holding JSON `null`
 paired with a synthetic timestamp older than any real write can produce. That reservation is
@@ -84,11 +72,7 @@ transaction contained the first-ever set. See
 [`docs/transaction-and-rollback.md`](transaction-and-rollback.md) for the mechanism this plugs
 into.
 
-**Reads are always allowed.** Reading is a local operation that creates no
-operation and changes no version, so it is permitted in every lifecycle state including
-read-only ones. Reading in the byte form cannot fail, because the stored bytes are always
-exactly one JSON value already. Reading in a typed form can fail only if the requested type
-cannot hold what is stored — most commonly, a non-nullable type asked to hold `null`.
+**Reads are always allowed.** A local `get()` returns a shared `QValue` in every lifecycle state, including on read-only handles. It creates no operation and changes no version. Decoding the returned value can fail if the requested type cannot represent it.
 
 **A snapshot carries the timestamp, not just the value.** Handing a new subscriber only the
 current value and stamping it with catch-up metadata would let an old write that arrives after
@@ -103,31 +87,17 @@ converting numbers or nested values into a Rust JSON value.
 
 ## Behavior
 
-**Setting and getting a typed value.** `variable.set(&value)` encodes once, executes the write,
-and returns the value the variable held immediately before — decoded as dynamic JSON, because
-successive sets are not required to store the same type. `variable.get::<T>()` decodes the
-current value into whatever type the caller asks for.
+### Previous values
 
-`set` decodes the previous value after applying the write. If the previous value was stored
-with `set_raw` and cannot be represented as `serde_json::Value`, such as `1e400`, `set`
-returns `ValueConversion` after updating the stored value. Use `set_raw` to replace it and
-receive the previous bytes. In an explicit transaction, propagating the error from the
-callback rolls back the write.
+`Variable::set` returns the previous [`QValue`](q-value.md). The first write returns JSON `null`.
 
-```rust
-let previous = variable.set(&Profile { name: "qortoo".into(), age: 3 })?;
-assert_eq!(previous, serde_json::Value::Null); // the initial value
-let value: Profile = variable.get()?;
-```
+### Reads and writes
 
 **Distinguishing initial from explicitly null.** Both the untouched initial value and an
 explicit `set(&Value::Null)` read back as `null` through a nullable destination; a non-nullable
 destination fails to decode either one the same way. The value alone cannot tell them apart.
 
-**Working in raw bytes.** A caller that already holds serialized JSON — a non-Rust binding
-forwarding its own encoder's output — uses `set_raw` and `get_raw` instead, which validate or
-return bytes without going through Rust's serializer at all, preserving the caller's own
-formatting exactly.
+**Working in raw bytes.** Use `variable.set(QJson(bytes))` to store pre-encoded JSON and `variable.get().as_bytes()` to borrow the exact bytes.
 
 **A transaction of several sets.** `variable.transaction("tag", |v| { v.set(&a)?; v.set(&b)?;
 Ok(()) })` applies both sets as one local transaction. If the closure returns an error, both are undone and
@@ -153,11 +123,7 @@ with no handler involved.
 
 ## Rationale
 
-**`Variable` itself is not generic; its methods are.** The datatype has to be storable in the
-same runtime registry and passed to the same handlers regardless of what it currently holds,
-and successive sets are not required to store the same type. Putting the type parameter on each
-call, rather than on the type, is what makes that possible — and it is also why `set` returns
-the previous value as dynamic JSON rather than as the caller's type.
+**Each call chooses its own type.** Successive writes can store different JSON types. `set` accepts any [supported input](q-value.md#write-inputs), and the caller can decode the previous `QValue` independently. `get().deserialize::<T>()` decodes the current value.
 
 **The wire payload is opaque bytes.** The operation that carries a set across the wire never
 interprets its payload — it only measures its size for memory accounting and hides its content
@@ -183,8 +149,8 @@ both would erase that distinction rather than provide it.
 
 | Concern | Location |
 |---------|----------|
-| Public API: `set`, `get`, `set_raw`, `get_raw`, `transaction` | `src/datatypes/variable.rs` |
-| The value contract: encode, validate, decode | `src/utils/json.rs` |
+| Public API: `set`, `get`, `transaction` | `src/datatypes/variable.rs` |
+| QValue, encoding, validation and decoding | `src/types/value.rs` |
 | The LWW state machine, timestamp comparison, and rollback | `src/datatypes/crdts/variable_crdt.rs` |
 | The wire operation body | `src/operations/body/variable.rs` |
 | Timestamp construction and total order | `src/types/timestamp.rs` |
@@ -194,9 +160,9 @@ both would erase that distinction rather than provide it.
 |-------------|-------|
 | Typed round trip, including a value that changes shape between sets | `can_round_trip_typed_values`, `can_return_the_previous_value_across_json_types` in `src/datatypes/variable.rs` |
 | Initial and explicit null are indistinguishable when read | `can_read_initial_and_explicit_null_into_nullable_destinations` in `src/datatypes/variable.rs`, `can_apply_an_explicit_null_over_the_initial_null_value`, `can_preserve_the_real_timestamp_of_an_explicit_null_set` in `src/datatypes/crdts/tests/variable_crdt.rs` |
-| A non-nullable destination rejects null | `can_reject_null_for_a_non_nullable_destination` in `src/datatypes/variable.rs`, `can_reject_null_for_non_nullable_destination` in `src/utils/json.rs` |
+| A non-nullable destination rejects null | `can_reject_null_for_a_non_nullable_destination` in `src/datatypes/variable.rs`, `can_reject_null_for_non_nullable_destination` in `src/types/value.rs` |
 | A failed encode leaves the variable untouched | `can_keep_the_variable_unchanged_when_encoding_fails` in `src/datatypes/variable.rs` |
-| A composite map key fails to encode; a primitive-keyed map does not | `can_reject_value_that_fails_to_encode` in `src/utils/json.rs` |
+| A composite map key fails to encode; a primitive-keyed map does not | `can_reject_value_that_fails_to_encode` in `src/types/value.rs` |
 | Raw bytes round-trip without reformatting, and invalid raw input is rejected before write access is even checked | `can_round_trip_raw_json_bytes_without_reformatting`, `can_reject_raw_json_that_is_not_exactly_one_value`, `can_validate_raw_json_before_consulting_write_access` in `src/datatypes/variable.rs` |
 | Reading creates no operation and is allowed in every state | `can_read_without_changing_state_version_or_push_buffer` in `src/datatypes/variable.rs` |
 | The four outcomes of applying a set | `can_apply_a_newer_variable_set_and_return_the_previous_state`, `can_ignore_a_stale_variable_set`, `can_ignore_a_duplicate_variable_set`, `can_reject_different_values_for_the_same_variable_timestamp` in `src/datatypes/crdts/tests/variable_crdt.rs` |

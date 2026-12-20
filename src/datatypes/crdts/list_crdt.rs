@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::Arc};
+use std::collections::HashSet;
 
 use super::{
     LocalOperationOutcome, OperationExecutor,
@@ -6,12 +6,11 @@ use super::{
     timed_node::TimedNode,
 };
 use crate::{
-    DatatypeError, SnapshotErrorReason,
+    DatatypeError, QValue, SnapshotErrorReason,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::body::{ListInsertBody, ListRemoveBody, ListUpdateBody, OperationBody},
     types::{element_id::ElementId, operation_context::OperationContext, timestamp::Timestamp},
-    utils::json::JsonBytes,
 };
 
 #[derive(Default, PartialEq, Eq, derive_more::Debug, derive_more::Display)]
@@ -70,7 +69,7 @@ impl ListCrdt {
         self.logical_bytes
     }
 
-    pub(crate) fn shared_live_values(&self) -> Vec<Arc<[u8]>> {
+    pub(crate) fn shared_live_values(&self) -> Vec<QValue> {
         self.nodes
             .iter()
             .filter_map(|(_, node)| node.shared_value())
@@ -78,13 +77,6 @@ impl ListCrdt {
     }
 
     /// Return the ID immediately before visible position `pos`, or None at the head.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Local List position resolution awaits the builder"
-        )
-    )]
     pub(crate) fn predecessor_id(&self, pos: usize) -> Result<Option<&ElementId>, DatatypeError> {
         if pos > self.len() {
             return Err(DatatypeError::InvalidArgument(msg::LIST_RANGE.into()));
@@ -100,10 +92,18 @@ impl ListCrdt {
         pos: usize,
         count: usize,
     ) -> Result<impl Iterator<Item = &ElementId>, DatatypeError> {
+        Ok(self.visible_entries(pos, count)?.map(|(id, _)| id))
+    }
+
+    pub(crate) fn visible_entries(
+        &self,
+        pos: usize,
+        count: usize,
+    ) -> Result<impl Iterator<Item = (&ElementId, &QValue)>, DatatypeError> {
         if count == 0 || pos >= self.len() || count > self.len() - pos {
             return Err(DatatypeError::InvalidArgument(msg::LIST_RANGE.into()));
         }
-        Ok(self.nodes.visible_ids(pos, self.len()).take(count))
+        Ok(self.nodes.visible_entries(pos, self.len()).take(count))
     }
 
     /// Resolve the operation's predecessor, then skip concurrent insertions with
@@ -137,14 +137,18 @@ impl ListCrdt {
             .checked_add(TimedNode::logical_bytes_for(value_len)?)
     }
 
+    pub(crate) fn valid_insert_count(count: usize) -> bool {
+        count > 0 && u32::try_from(count - 1).is_ok()
+    }
+
     /// Check the whole batch before linking any nodes. An earlier element
     /// of a replayed batch may already have been reclaimed, so check every ID.
     fn validate_insert_and_measure(
         &self,
         ts: &Timestamp,
-        values: &[JsonBytes],
+        values: &[QValue],
     ) -> Result<u64, DatatypeError> {
-        if values.is_empty() || u32::try_from(values.len() - 1).is_err() {
+        if !Self::valid_insert_count(values.len()) {
             return Err(execution_error(msg::LIST_INSERT_COUNT));
         }
         let mut bytes = self.logical_bytes;
@@ -222,7 +226,7 @@ impl ListCrdt {
     fn update_or_remove<'a>(
         &mut self,
         context: &OperationContext<'_>,
-        targets: impl ExactSizeIterator<Item = (&'a ElementId, Option<&'a JsonBytes>)>,
+        targets: impl ExactSizeIterator<Item = (&'a ElementId, Option<&'a QValue>)>,
     ) -> Result<Option<ListRollbackAction>, DatatypeError> {
         let count = targets.len();
         if count == 0 {
@@ -269,7 +273,7 @@ impl ListCrdt {
     fn replacement(
         context: &OperationContext<'_>,
         current: &TimedNode,
-        value: Option<&JsonBytes>,
+        value: Option<&QValue>,
     ) -> Result<Option<TimedNode>, DatatypeError> {
         let ts = context.timestamp();
         if let Some(value) = value {

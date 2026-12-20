@@ -28,8 +28,8 @@ flowchart TD
     O["Client::open() — registers the identity and stores collection information"]
     INTENT["create_datatype(key) — create<br/>subscribe_datatype(key) — subscribe<br/>subscribe_or_create_datatype(key) — either"]
     OPT["optional: .with_readonly()<br/>.with_max_memory_size_of_push_buffer(bytes)<br/>.with_handler(priority, handler)"]
-    TERM["build_counter() / build_variable() / build_map()<br/>validates the key, registers it, constructs the datatype"]
-    DT["Counter / Variable / Map"]
+    TERM["build_counter() / build_variable() / build_map() / build_list()<br/>validates the key, registers it, constructs the datatype"]
+    DT["Counter / Variable / Map / List"]
 
     CB --> WC --> B --> O --> INTENT --> OPT --> TERM --> DT
 ```

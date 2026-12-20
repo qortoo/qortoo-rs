@@ -2,7 +2,7 @@
 
 ## Overview
 
-Use the tables for [Counter](#counter), [Variable](#variable) and [Map](#map) to estimate the cost of a local operation. For work that spans multiple changes or values, see [Transactions](#transactions) and [Whole-state operations](#whole-state-operations).
+Use the tables for [Counter](#counter), [Variable](#variable), [Map](#map) and [List](#list) to estimate the cost of a local operation. For work that spans multiple changes or values, see [Transactions](#transactions) and [Whole-state operations](#whole-state-operations).
 
 The API names come from the Rust SDK. The estimates exclude lock waits, tracing, callbacks and [synchronization](connectivity.md#datatype-exchange). For measured latency and throughput across SDKs, see [Performance](performance.md).
 
@@ -23,7 +23,7 @@ The API names come from the Rust SDK. The estimates exclude lock waits, tracing,
 
 ## Datatype operations
 
-All three datatypes report their logical state size in O(1) time with `get_state_bytes`. For the cost of `to_json`, see [JSON export](#json-export).
+All four datatypes report their logical state size in O(1) time with `get_state_bytes`. For the cost of `to_json`, see [JSON export](#json-export).
 
 ### Counter
 
@@ -38,10 +38,10 @@ A [Counter](counter.md) stores a fixed-width integer. The size of the increment 
 
 | Operation | Rust API | Time | Time including data size |
 |---|---|---|---|
-| Read | `get`, `get_raw` | O(1) | O(V_old) |
-| Replace | `set`, `set_raw` | O(1) | O(V_in + V_old) |
+| Read | `get` | O(1) | O(1) |
+| Replace | `set` | O(1) | O(V_in) |
 
-A [Variable](variable.md) returns its previous value on replacement. Replacing 1 MiB of JSON with 10 bytes still requires processing the old 1 MiB, even if you discard the result.
+A [Variable](variable.md) shares the previous JSON buffer with the caller. Replacing 1 MiB of JSON with 10 bytes does not require decoding or copying the old 1 MiB.
 
 ### Map
 
@@ -49,22 +49,31 @@ A [Variable](variable.md) returns its previous value on replacement. Replacing 1
 |---|---|---|---|
 | Check size | `len`, `is_empty` | O(1) | O(1) |
 | Check for a key | `contains_key` | O(1) | O(1 + K) |
-| Read | `get`, `get_raw` | O(1) | O(1 + K + V_old) |
-| Insert or replace | `put`, `put_raw` | O(1) | O(K + V_in + V_old) |
-| Remove | `remove`, `remove_raw` | O(1) | O(1 + K + V_old) |
+| Read | `get` | O(1) | O(1 + K) |
+| Insert or replace | `put` | O(1) | O(K + V_in) |
+| Remove | `remove` | O(1) | O(1 + K) |
 
 Use `contains_key` when you only need to know whether a key exists. Its cost depends on the key length even when the [Map](map.md) holds very few entries. The size of the value has no effect.
 
-Replacing or removing an entry returns its previous value. For a missing or deleted key, omit `V_old`. Removing a missing key leaves the Map unchanged.
+Replacing or removing an entry returns a shared handle to its previous JSON. A missing or deleted key returns `None`. Removing a missing key leaves the Map unchanged.
 
-### Typed and raw JSON calls
+### List
 
-Typed and raw calls have the same time bounds under the JSON conversion assumption. Choose between them based on the format your application needs.
+[List](list.md) uses a linked sequence. Let `S` count the nodes visited while locating the position and walking the requested range, including skipped tombstones. The search starts at the nearer visible end. Even a single lookup can visit all retained nodes. Let `B` be the number of elements in the call. ID lookups take expected constant time and insertion costs include amortized growth.
 
-| Value | Typed calls | Raw calls |
+| Local operation | Time | Time including data size |
 |---|---|---|
-| Incoming value | Encode as JSON and validate it for Map writes | Validate and copy JSON bytes |
-| Returned value | Decode JSON | Copy JSON bytes |
+| `len`, `is_empty` | O(1) | O(1) |
+| `get`, `get_many` | O(S + B) | O(S + B) |
+| `remove`, `remove_many` | O(S + B) | O(S + B) |
+| `insert`, `insert_many` | O(S + B) | Add the total incoming JSON size |
+| `update`, `update_many` | O(S + B) | Add the total incoming JSON size |
+
+### JSON conversion costs
+
+The tables above include JSON preparation for typed inputs and `QJson`. Passing an existing [QValue](q-value.md#write-inputs) takes O(1) per value for input preparation because the write reuses the validated buffer. Key processing, list traversal and transaction costs still apply.
+
+Reads and writes return shared [QValue handles](q-value.md#read-results). Sharing a handle or borrowing its bytes or text takes O(1). Calling `to_value()` or `deserialize::<T>()` adds O(V_old) per decoded value under the JSON conversion assumption. Retaining a handle keeps its buffer alive.
 
 ## Transactions
 
@@ -76,19 +85,21 @@ For a [transaction](transaction-and-rollback.md) with `t` recorded writes, start
 | Commit | O(t) | Check the size of the transaction |
 | Rollback | O(t) for fixed-size keys | Undo recorded writes in reverse order |
 
+For List, add the total number of elements edited across the recorded writes to the commit and rollback bounds. One batch counts as one write but can contain many elements.
+
 For Map rollback, add the cost of processing the keys of the reverted writes, proportional to their total byte length. Restoring previous values requires no JSON decoding.
 
 A transaction can retain previous values until it commits or rolls back. Replacing a large value repeatedly can increase peak memory even when the final state is small.
 
 ## Whole-state operations
 
-Map export, garbage collection and snapshots depend on different measures of size.
+Map and List exports and snapshots depend on how many entries remain after deletion. Map garbage collection also depends on table capacity.
 
-| Symbol | Map size |
+| Symbol | Map or List size |
 |---|---|
 | `L` | Live entries reported by `len()` |
 | `N` | All retained entries, including deletion markers (*tombstones*) |
-| `C` | Allocated table capacity |
+| `C` | Allocated Map table capacity |
 
 After many deletions, both `N` and `C` can be much larger than `L`.
 
@@ -100,6 +111,7 @@ After many deletions, both `N` and `C` can be much larger than `L`.
 |---|---|---|
 | Counter | O(1) | Fixed-width integer |
 | Variable | O(1) | O(V_old) to decode the value |
+| List | O(N) | Walk the linked sequence and decode all visible JSON values |
 | Map | O(C + L log(L + 1)) | Copy and compare live keys and decode all live values |
 
 Map export scans the allocated capacity and builds an ordered JSON object by default. Long shared key prefixes can make comparisons more expensive. Use `get` to read just one entry.
@@ -120,13 +132,14 @@ A [snapshot](snapshot-format.md) captures the state needed to resume synchroniza
 | Datatype | Time (fixed sizes) | Effect of data size |
 |---|---|---|
 | Counter | O(1) | Fixed-width integer |
-| Variable | O(1) | O(V_old) to validate and encode the value |
+| Variable | O(1) | O(V_old) to encode the value |
+| List | O(N log(W + 1)) for W distinct writers | Index creation and modification writers and copy live JSON bytes in link order |
 | Map | O(C + N log(N + 1)) | Compare and copy all retained keys and process all live JSON bytes |
 
 Map snapshots sort all retained keys, including keys for tombstones. Two Maps with identical JSON exports can therefore have different snapshot sizes and encoding costs.
 
 ## References
 
-- Local calls and value conversion — [Counter](../src/datatypes/counter.rs), [Variable](../src/datatypes/variable.rs), [Map](../src/datatypes/map.rs) and [JSON helpers](../src/utils/json.rs)
-- Applying and undoing changes — [Counter](../src/datatypes/crdts/counter_crdt.rs), [Variable](../src/datatypes/crdts/variable_crdt.rs), [Map](../src/datatypes/crdts/map_crdt.rs), [conflict resolution](../src/types/operation_context.rs) and [transaction code map](transaction-and-rollback.md#code-map)
-- Whole-state work — [JSON export](../src/datatypes/transactional.rs), [Map garbage collection](../src/datatypes/crdts/map_crdt.rs) and [Map snapshots](../src/datatypes/crdts/snapshot/map.rs)
+- Local calls and value conversion — [Counter](../src/datatypes/counter.rs), [Variable](../src/datatypes/variable.rs), [Map](../src/datatypes/map.rs), [List](../src/datatypes/list.rs) and [QValue](../src/types/value.rs)
+- Applying and undoing changes — [Counter](../src/datatypes/crdts/counter_crdt.rs), [Variable](../src/datatypes/crdts/variable_crdt.rs), [Map](../src/datatypes/crdts/map_crdt.rs), [List](../src/datatypes/crdts/list_crdt.rs), [conflict resolution](../src/types/operation_context.rs) and [transaction code map](transaction-and-rollback.md#code-map)
+- Whole-state work — [JSON export](../src/datatypes/transactional.rs), [Map garbage collection](../src/datatypes/crdts/map_crdt.rs), [Map snapshots](../src/datatypes/crdts/snapshot/map.rs) and [List snapshots](../src/datatypes/crdts/snapshot/list.rs)

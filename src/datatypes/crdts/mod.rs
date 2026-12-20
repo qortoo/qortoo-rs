@@ -10,6 +10,7 @@ mod variable_crdt;
 
 pub(crate) use crdt::{Crdt, GarbageCollect};
 pub(crate) use execution::{LocalOperationOutcome, OperationExecutor, RollbackAction};
+pub(crate) use list_crdt::ListCrdt;
 pub(crate) use map_crdt::MapCrdt;
 
 #[derive(Clone, Copy)]
