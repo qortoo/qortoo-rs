@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use super::{
-    LocalOperationOutcome, OperationExecutor,
+    GarbageCollect, LocalOperationOutcome, OperationExecutor,
+    garbage_collector::EditDirection,
     list_arena::{ListArena, SlotId},
     timed_node::TimedNode,
 };
@@ -9,8 +10,13 @@ use crate::{
     DatatypeError, QValue, SnapshotErrorReason,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
-    operations::body::{ListDeleteBody, ListInsertBody, ListUpdateBody, OperationBody},
-    types::{element_id::ElementId, operation_context::OperationContext, timestamp::Timestamp},
+    operations::{
+        Operation,
+        body::{ListDeleteBody, ListInsertBody, ListUpdateBody, OperationBody},
+    },
+    types::{
+        element_id::ElementId, operation_context::OperationContext, timestamp::Timestamp, uid::Cuid,
+    },
 };
 
 #[derive(Default, PartialEq, Eq, derive_more::Debug, derive_more::Display)]
@@ -42,6 +48,9 @@ enum ListChange {
 }
 
 impl ListCrdt {
+    /// Creation ID and node metadata for each retained element, excluding JSON bytes.
+    const ELEMENT_METADATA_BYTES: u64 = ElementId::LOGICAL_BYTES + TimedNode::METADATA_BYTES;
+
     pub(super) fn nodes(&self) -> &ListArena {
         &self.nodes
     }
@@ -133,8 +142,8 @@ impl ListCrdt {
 
     fn bytes_after_entry(bytes: u64, value_len: usize) -> Option<u64> {
         bytes
-            .checked_add(ElementId::SIZE)?
-            .checked_add(TimedNode::logical_bytes_for(value_len)?)
+            .checked_add(Self::ELEMENT_METADATA_BYTES)?
+            .checked_add(value_len as u64)
     }
 
     pub(crate) fn valid_insert_count(count: usize) -> bool {
@@ -263,7 +272,9 @@ impl ListCrdt {
         if changes.is_empty() {
             return Ok(None);
         }
-        self.swap_nodes(&mut changes);
+        for (id, node) in &mut changes {
+            self.nodes.swap_node(id, node, EditDirection::Apply);
+        }
         let action = self.rollback_action(ListChange::Replace(changes));
         self.logical_bytes = bytes;
         self.live_count = live_count;
@@ -291,8 +302,8 @@ impl ListCrdt {
         let mut sseq = context.sseq;
         if current.v.is_none() {
             deletion_ts = deletion_ts.max(&current.ts);
-            sseq = sseq.max(current.tombstone_sseq);
-            if deletion_ts == &current.ts && sseq == current.tombstone_sseq {
+            sseq = sseq.max(current.sseq);
+            if deletion_ts == &current.ts && sseq == current.sseq {
                 return Ok(None);
             }
         }
@@ -306,15 +317,20 @@ impl ListCrdt {
             change,
         }
     }
+}
 
-    fn swap_nodes(&mut self, changes: &mut [(ElementId, TimedNode)]) {
-        for (id, replacement_node) in changes {
-            let current_node = self
-                .nodes
-                .node_by_id_mut(id)
-                .expect("validated list target remains indexed");
-            std::mem::swap(current_node, replacement_node);
+impl GarbageCollect for ListCrdt {
+    fn mark_tombstones_for_gc(&mut self, _writer: &Cuid, op: &Operation, sseq: u64) {
+        if let OperationBody::ListDelete(body) = &op.body {
+            for id in &body.targets {
+                self.nodes.mark_tombstone_for_gc(id, sseq);
+            }
         }
+    }
+
+    fn collect_tombstones(&mut self, safe_sseq: u64) {
+        let reclaimed = self.nodes.collect_tombstones(safe_sseq);
+        self.logical_bytes -= reclaimed as u64 * Self::ELEMENT_METADATA_BYTES;
     }
 }
 
@@ -368,7 +384,13 @@ impl OperationExecutor for ListCrdt {
     fn apply_rollback(&mut self, action: Self::Rollback) -> Result<(), DatatypeError> {
         match action.change {
             ListChange::Insert { first, count } => self.nodes.unlink_batch_from_id(&first, count),
-            ListChange::Replace(mut previous) => self.swap_nodes(&mut previous),
+            ListChange::Replace(previous) => {
+                // Undo tentative approvals in stack order, including within a batch.
+                for (id, mut node) in previous.into_iter().rev() {
+                    self.nodes
+                        .swap_node(&id, &mut node, EditDirection::Rollback);
+                }
+            }
         }
         self.live_count = action.previous_live_count;
         self.logical_bytes = action.previous_bytes;

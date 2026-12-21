@@ -1,6 +1,9 @@
 use std::{collections::HashMap, num::NonZeroUsize};
 
-use super::timed_node::TimedNode;
+use super::{
+    garbage_collector::{EditDirection, GarbageCollector},
+    timed_node::TimedNode,
+};
 use crate::{QValue, types::element_id::ElementId};
 
 /// One-based so an optional link fits in one machine word. Slots never leave the list.
@@ -30,6 +33,7 @@ pub(super) struct ListArena {
     mapping: HashMap<ElementId, SlotId>,
     head: Option<SlotId>,
     tail: Option<SlotId>,
+    gc: GarbageCollector<SlotId>,
 }
 
 impl ListArena {
@@ -58,9 +62,31 @@ impl ListArena {
             .map(|slot| &self.entry_at_slot(slot).node)
     }
 
-    pub(super) fn node_by_id_mut(&mut self, id: &ElementId) -> Option<&mut TimedNode> {
-        self.slot_for_id(id)
-            .map(|slot| &mut self.entry_at_slot_mut(slot).node)
+    pub(super) fn swap_node(
+        &mut self,
+        id: &ElementId,
+        replacement: &mut TimedNode,
+        change: EditDirection,
+    ) {
+        let slot = self.mapping[id];
+        let current = &mut self.entry_at_slot_mut(slot).node;
+        let old = current.sseq;
+        let new = replacement.sseq;
+        std::mem::swap(current, replacement);
+        self.gc.track(&slot, old, new, change);
+    }
+
+    pub(super) fn mark_tombstone_for_gc(&mut self, id: &ElementId, sseq: u64) {
+        let Some(slot) = self.slot_for_id(id) else {
+            return;
+        };
+        let node = &mut self.entry_at_slot_mut(slot).node;
+        debug_assert!(node.v.is_none());
+        // The last accepted deletion need not have the greatest timestamp.
+        if node.sseq.is_none_or(|previous| previous < sseq) {
+            node.sseq = Some(sseq);
+            self.gc.bury(sseq, slot);
+        }
     }
 
     fn next_slot_after(&self, previous: Option<SlotId>) -> Option<SlotId> {
@@ -137,6 +163,10 @@ impl ListArena {
         });
         let old = self.mapping.insert(id.clone(), slot);
         debug_assert!(old.is_none());
+        // Snapshot restore can insert an already approved tombstone.
+        if let Some(seq) = node.sseq {
+            self.gc.bury(seq, slot);
+        }
         self.slots[slot.index()] = Some(Entry {
             id,
             node,
@@ -158,7 +188,26 @@ impl ListArena {
 
     /// Later insertions have already been rolled back, so this batch is contiguous.
     pub(super) fn unlink_batch_from_id(&mut self, first: &ElementId, count: usize) {
-        let start = self.mapping[first];
+        self.unlink(self.mapping[first], count);
+    }
+
+    pub(super) fn collect_tombstones(&mut self, safe_sseq: u64) -> usize {
+        let mut count = 0;
+        while let Some((seq, slots)) = self.gc.sweep(safe_sseq) {
+            for slot in slots {
+                if self.slots[slot.index()]
+                    .as_ref()
+                    .is_some_and(|entry| entry.node.matches_tombstone_sseq(seq))
+                {
+                    count += 1;
+                    self.unlink(slot, 1);
+                }
+            }
+        }
+        count
+    }
+
+    fn unlink(&mut self, start: SlotId, count: usize) {
         let prev = self.entry_at_slot(start).prev;
         let mut next = Some(start);
         for _ in 0..count {
@@ -192,7 +241,44 @@ impl Eq for ListArena {}
 
 #[cfg(test)]
 impl ListArena {
-    pub(super) fn check_links(&self) {
+    pub(super) fn check_invariants(&self) {
+        self.check_approvals();
+        self.check_links();
+    }
+
+    pub(super) fn candidate_count(&self) -> usize {
+        self.gc.candidates().count()
+    }
+
+    fn check_approvals(&self) {
+        let mut approved = self
+            .gc
+            .candidates()
+            .filter(|(seq, slot)| {
+                self.slots[slot.index()]
+                    .as_ref()
+                    .and_then(|entry| entry.node.sseq)
+                    == Some(*seq)
+            })
+            .map(|(seq, slot)| (seq, slot.index()))
+            .collect::<Vec<_>>();
+        approved.sort_unstable();
+        approved.dedup();
+        let mut expected = Vec::new();
+
+        for (i, entry) in self.slots.iter().enumerate() {
+            if let Some(entry) = entry
+                && let Some(seq) = entry.node.sseq
+            {
+                assert!(entry.node.v.is_none());
+                expected.push((seq, i));
+            }
+        }
+        expected.sort_unstable();
+        assert_eq!(approved, expected);
+    }
+
+    fn check_links(&self) {
         let mut previous = None;
         let mut count = 0;
         for (slot, id) in self.successors_after_slot(None) {

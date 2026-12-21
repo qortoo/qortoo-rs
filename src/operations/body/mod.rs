@@ -20,8 +20,10 @@ pub use variable::VariableSetBody;
 pub(crate) trait OperationBodyProperties {
     fn size(&self) -> u64;
 
-    /// Returns the Map key for which this operation can create a tombstone.
-    fn tombstone_key(&self) -> Option<&str>;
+    /// Whether this operation can create a tombstone, regardless of the current CRDT state.
+    fn can_create_tombstone(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Display, PartialEq, Eq)]
@@ -64,16 +66,16 @@ impl OperationBodyProperties for OperationBody {
         }
     }
 
-    fn tombstone_key(&self) -> Option<&str> {
+    fn can_create_tombstone(&self) -> bool {
         match self {
-            OperationBody::CounterIncrease(body) => body.tombstone_key(),
-            OperationBody::VariableSet(body) => body.tombstone_key(),
-            OperationBody::ListInsert(body) => body.tombstone_key(),
-            OperationBody::ListUpdate(body) => body.tombstone_key(),
-            OperationBody::ListDelete(body) => body.tombstone_key(),
-            OperationBody::Snapshot(body) => body.tombstone_key(),
-            OperationBody::MapPut(body) => body.tombstone_key(),
-            OperationBody::MapRemove(body) => body.tombstone_key(),
+            OperationBody::CounterIncrease(body) => body.can_create_tombstone(),
+            OperationBody::VariableSet(body) => body.can_create_tombstone(),
+            OperationBody::ListInsert(body) => body.can_create_tombstone(),
+            OperationBody::ListUpdate(body) => body.can_create_tombstone(),
+            OperationBody::ListDelete(body) => body.can_create_tombstone(),
+            OperationBody::Snapshot(body) => body.can_create_tombstone(),
+            OperationBody::MapPut(body) => body.can_create_tombstone(),
+            OperationBody::MapRemove(body) => body.can_create_tombstone(),
         }
     }
 }

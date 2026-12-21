@@ -1,6 +1,6 @@
 use std::fmt::{Debug, Display, Formatter};
 
-use crate::types::{timestamp::Timestamp, uid::UID_LEN};
+use crate::types::timestamp::Timestamp;
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) struct ElementId {
@@ -11,7 +11,7 @@ pub(crate) struct ElementId {
 
 impl ElementId {
     /// Logical payload bytes for Lamport, CUID and ordinal.
-    pub(crate) const SIZE: u64 = (size_of::<u64>() + UID_LEN + size_of::<u32>()) as u64;
+    pub(crate) const LOGICAL_BYTES: u64 = Timestamp::LOGICAL_BYTES + size_of::<u32>() as u64;
 
     pub(crate) fn new(ts: &Timestamp, ordinal: u32) -> Self {
         Self {

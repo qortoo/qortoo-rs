@@ -231,7 +231,7 @@ impl MutableDatatype {
         ppp.transactions = transactions;
         ppp.checkpointing(&self.checkpoint);
         ppp.has_more = ppp.checkpoint.cseq < self.push_buffer.last_cseq;
-        ppp.sseq_gc_safe = self.sseq_gc_safe;
+        ppp.sseq_gc_safe = self.sseq_gc_ack;
         Ok(ppp)
     }
 

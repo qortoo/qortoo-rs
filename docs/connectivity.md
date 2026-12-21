@@ -130,6 +130,10 @@ nothing twice. A lost response or failed response application does not advance t
 checkpoint or reclaim the batches. Snapshot replacement and error recovery retain their
 own reset policies; this rule does not make remote CRDT application atomic on failure.
 
+The push buffer caches each committed transaction's size. While measuring it, the client records the positions of Map Remove and List Delete operations. Only transactions with deletions need a position list. A List batch uses one position and shares its original target IDs. This local index does not change the request or the transaction size used for capacity limits.
+
+When acknowledging a history page, the client counts every transaction in sequence order to locate the server sequence for each indexed deletion. All deletions in the same transaction share that sequence. The buffer drops positions together with their transactions. A snapshot supplies no local deletion sequences.
+
 An acknowledgement cannot exceed the client sequence sent in that request, including when
 new local writes finish during network exchange. Response checkpoints must not regress,
 and server progress must cover the newly acknowledged client transactions. Invalid progress
@@ -485,7 +489,7 @@ History retention and tombstone GC use separate progress boundaries:
 | `checkpoint.sseq` | client request / server response | Applied server progress |
 | `sseq_history_prunable` | server only | Minimum applied progress across logical subscriptions |
 | `sseq_history_pruned` | server only | Last transaction removed from retained history |
-| `sseq_gc_safe` | client request | Client acknowledgement captured from internal `sseq_gc_safe` |
+| `sseq_gc_safe` | client request | Client acknowledgement from `MutableDatatype.sseq_gc_ack` |
 | `sseq_gc_safe` | server response | Server boundary computed from internal `sseq_gc_safe` |
 
 `PushPullPack` uses the same `sseq_gc_safe` field in both directions. Its meaning is determined
@@ -494,7 +498,7 @@ The server keeps history pruning internal. Clients discard accepted push-buffer 
 using the response's `checkpoint.cseq`, independently of other subscribers' applied progress.
 
 After applying an entire successful response and removing acknowledged transactions, the
-client advances `sseq_gc_safe` to its applied checkpoint only if the push buffer is empty.
+client advances `sseq_gc_ack` to its applied checkpoint only if the push buffer is empty.
 This observation and update run under the transaction gate and mutable lock. A size-limited
 push may leave older transactions pending even after remote changes have been applied;
 those pending transactions prevent GC acknowledgement advancement. New local writes do not
@@ -546,5 +550,12 @@ page in the Subscribed state, the client uses the boundary in that response to d
 under the transaction gate. Intermediate pages retain tombstones because later history pages
 can contain older writes that lost to the deletion. Collection reduces the Map's tombstone
 count and byte totals and preserves its Lamport clock.
+
+A List deletion permanently hides its target IDs. Each ID keeps the greatest accepted deletion sequence independently of the greatest deletion timestamp. The server and remote replicas record the sequence of the applied transaction. The originating client uses the same validated gaps in history as Map, including when a concurrent deletion has a greater timestamp. A subscription snapshot supplies its own deletion sequences and never assigns its checkpoint to discarded local edits.
+
+Once the global boundary covers that sequence, every protected writer has applied the deletion and drained edits that could still reference the ID. Later local edits resolve positions against visible elements. The server can then unlink the tombstone, remove its ID from the index and reuse the slot without changing the order of surviving elements or resetting the clock. Clients wait for the final Subscribed page because a later page can still contain an insertion after that ID. Pruning history alone does not allow collection.
+
+Map and List [group deletion candidates by server sequence](operation-complexity.md#garbage-collection). Each replica drains only groups at or below the safe boundary and checks that the current node still carries the group's sequence before removing it. Snapshot restore rebuilds the groups from the decoded nodes.
+
 Subscription expiry belongs to a future server backend. A GC boundary is not by itself
 permission to delete arbitrary CRDT metadata.

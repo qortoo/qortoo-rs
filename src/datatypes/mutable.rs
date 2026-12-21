@@ -33,7 +33,7 @@ pub struct MutableDatatype {
     pub checkpoint: CheckPoint,
     /// Applied sseq recorded after a successful pull leaves no pending transactions;
     /// reported as sseq_gc_safe in the next push so older buffered writes cannot outlive GC.
-    pub(super) sseq_gc_safe: u64,
+    pub(super) sseq_gc_ack: u64,
     pub(super) sub_gen: u64,
     pub(super) needs_snapshot: bool,
     state: DatatypeState,
@@ -54,7 +54,7 @@ impl MutableDatatype {
             push_buffer: MemoryPushBuffer::new(attr.option.clone()),
             tx_record: TxRecord::new(state, op_id.clone()),
             checkpoint: CheckPoint::default(),
-            sseq_gc_safe: 0,
+            sseq_gc_ack: 0,
             sub_gen: attr.client_common.next_sub_gen(),
             needs_snapshot: false,
             handlers_manager: HandlersManager::new(attr.clone(), handlers),
@@ -84,16 +84,18 @@ impl MutableDatatype {
     /// Reclaims acknowledged writes, updates GC progress, and applies the response state.
     pub(super) fn finish_pull(
         &mut self,
-        local_sseqs: impl Iterator<Item = u64>,
+        pushed_sseqs: impl Iterator<Item = u64>,
         response_state: DatatypeState,
     ) {
-        let acknowledged = self.push_buffer.deque(self.checkpoint.cseq);
-        // A validated history page supplies one sseq per dequeued transaction, in cseq order.
-        // A snapshot supplies none: reclaim the writes without assigning tombstone sseqs.
-        self.crdt
-            .acknowledge_local_tombstones(acknowledged.into_iter().zip(local_sseqs));
+        self.push_buffer.dequeue_pushed_transactions(
+            self.checkpoint.cseq,
+            pushed_sseqs,
+            |writer, op, sseq| {
+                self.crdt.mark_tombstones_for_gc(writer, op, sseq);
+            },
+        );
         if self.push_buffer.is_empty() {
-            self.sseq_gc_safe = self.checkpoint.sseq;
+            self.sseq_gc_ack = self.checkpoint.sseq;
         }
         self.needs_snapshot = false;
         self.set_state(response_state);
@@ -208,7 +210,7 @@ impl MutableDatatype {
             RecoveryAction::Resubscribe | RecoveryAction::ResubscribeWithBackOff => {
                 self.sub_gen = self.attr.client_common.next_sub_gen();
                 self.checkpoint = CheckPoint::default();
-                self.sseq_gc_safe = 0;
+                self.sseq_gc_ack = 0;
                 self.needs_snapshot = true;
                 self.reset();
                 self.set_state(DatatypeState::SubscribingOrCreating);

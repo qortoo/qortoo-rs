@@ -53,7 +53,7 @@ fn can_address_visible_elements_and_preserve_json_bytes() {
     let list = owner.create_datatype("items").build_list().unwrap();
     assert!(list.is_empty());
     list.insert_many(0, &[Value::Null, json!(123)]).unwrap();
-    assert_eq!(list.get_state_bytes(), 147);
+    assert_eq!(list.get_state_bytes(), 2 * 62 + 7);
     assert_eq!(
         list.get(0).unwrap().deserialize::<Option<i32>>().unwrap(),
         None
@@ -63,7 +63,7 @@ fn can_address_visible_elements_and_preserve_json_bytes() {
         Err(DatatypeError::ValueConversion(_))
     ));
     assert_eq!(list.delete(0).unwrap().to_value().unwrap(), Value::Null);
-    assert_eq!(list.get_state_bytes(), 143);
+    assert_eq!(list.get_state_bytes(), 2 * 62 + 3);
     let raw = br#" { "b": 1.0, "a": null } "#;
     list.insert(1, QJson(raw)).unwrap();
     list.insert_many(0, [QJson(b"1"), QJson(b"2")]).unwrap();
@@ -209,13 +209,17 @@ fn can_register_subscribe_and_destroy_a_list() {
 
 #[test]
 fn can_apply_value_limits_per_element_and_state_limits_at_commit() {
+    // Each encoded "reserved" value adds ten bytes to the element metadata.
+    const COUNT: usize = 140;
+    const LIMIT: u64 = COUNT as u64 * (62 + 10);
+
     let backend = backend();
     backend
         .create_collection(
             "test-list",
             CollectionInfo {
                 max_value_bytes: 10,
-                max_state_bytes: 10_000,
+                max_state_bytes: LIMIT,
                 forbidden_keys: vec!["reserved".into()],
                 ..Default::default()
             },
@@ -223,8 +227,8 @@ fn can_apply_value_limits_per_element_and_state_limits_at_commit() {
         .unwrap();
     let owner = client(&backend, "owner");
     let list = owner.create_datatype("items").build_list().unwrap();
-    list.insert_many(0, &["reserved"; 125]).unwrap();
-    assert_eq!(list.get_state_bytes(), 10_000);
+    list.insert_many(0, &["reserved"; COUNT]).unwrap();
+    assert_eq!(list.get_state_bytes(), LIMIT);
     list.sync().unwrap();
     for result in [
         list.insert_many(0, &["ok", "123456789"]),
@@ -242,14 +246,14 @@ fn can_apply_value_limits_per_element_and_state_limits_at_commit() {
     assert!(
         matches!(result,Err(DatatypeError::CollectionPolicyViolation(detail)) if detail.contains("max_state_bytes"))
     );
-    assert_eq!(list.get_state_bytes(), 10_000);
+    assert_eq!(list.get_state_bytes(), LIMIT);
     assert_eq!(
-        list.get_many(0, 125)
+        list.get_many(0, COUNT)
             .unwrap()
             .iter()
             .map(|v| v.deserialize::<String>().unwrap())
             .collect::<Vec<_>>(),
-        ["reserved"; 125]
+        ["reserved"; COUNT]
     );
     assert_eq!(list.get_client_version(), list.get_synced_client_version());
 }

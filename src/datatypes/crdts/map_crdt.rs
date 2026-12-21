@@ -5,17 +5,19 @@ use std::{
 };
 
 use super::{
-    LocalOperationOutcome, OperationExecutor, crdt::GarbageCollect, timed_node::TimedNode,
+    GarbageCollect, LocalOperationOutcome, OperationExecutor,
+    garbage_collector::{EditDirection, GarbageCollector},
+    timed_node::TimedNode,
 };
 use crate::{
     DatatypeError, QValue,
     datatypes::common::ReturnType,
     errors::{datatypes::InternalReason, messages::datatype as msg},
-    operations::transaction::Transaction,
-    types::{operation_context::OperationContext, timestamp::Timestamp},
+    operations::{Operation, body::OperationBody},
+    types::{operation_context::OperationContext, timestamp::Timestamp, uid::Cuid},
 };
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub struct MapCrdt {
     pub(super) entries: HashMap<Arc<str>, TimedNode>,
@@ -23,7 +25,21 @@ pub struct MapCrdt {
     pub(super) tombstone_count: usize,
     pub(super) tombstone_bytes: u64,
     logical_bytes: u64,
+    gc: GarbageCollector<Arc<str>>,
 }
+
+// The candidate index depends on local edit history and is rebuilt on snapshot restore.
+impl PartialEq for MapCrdt {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.live_count == other.live_count
+            && self.tombstone_count == other.tombstone_count
+            && self.tombstone_bytes == other.tombstone_bytes
+            && self.logical_bytes == other.logical_bytes
+    }
+}
+
+impl Eq for MapCrdt {}
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct MapRollbackAction {
@@ -41,6 +57,9 @@ impl Debug for MapRollbackAction {
 }
 
 impl MapCrdt {
+    /// Node metadata and the UTF-8 key length field, excluding key and JSON bytes.
+    const ENTRY_METADATA_BYTES: u64 = TimedNode::METADATA_BYTES + size_of::<u64>() as u64;
+
     pub(crate) fn len(&self) -> usize {
         self.live_count
     }
@@ -77,6 +96,15 @@ impl MapCrdt {
         key: Arc<str>,
         next: Option<TimedNode>,
     ) -> Result<Option<TimedNode>, DatatypeError> {
+        self.replace_entry(key, next, EditDirection::Apply)
+    }
+
+    fn replace_entry(
+        &mut self,
+        key: Arc<str>,
+        next: Option<TimedNode>,
+        change: EditDirection,
+    ) -> Result<Option<TimedNode>, DatatypeError> {
         let slot = self.entries.entry(key);
         let previous = match &slot {
             Entry::Occupied(slot) => Some(slot.get()),
@@ -107,6 +135,12 @@ impl MapCrdt {
                 self.tombstone_bytes += next_bytes;
             }
         }
+        self.gc.track(
+            slot.key(),
+            previous.and_then(|e| e.sseq),
+            next.as_ref().and_then(|e| e.sseq),
+            change,
+        );
         self.logical_bytes = logical_bytes;
 
         Ok(match (slot, next) {
@@ -124,15 +158,15 @@ impl MapCrdt {
         let Some(entry) = entry else {
             return Ok(0);
         };
-        entry
-            .logical_bytes()
-            .and_then(|bytes| bytes.checked_add(key.len() as u64))
+        Self::ENTRY_METADATA_BYTES
+            .checked_add(key.len() as u64)
+            .and_then(|bytes| bytes.checked_add(entry.value_len() as u64))
             .ok_or_else(|| execution_error(msg::STATE_SIZE_OVERFLOW))
     }
 
     #[cfg(test)]
     pub(crate) fn tombstone_sseq(&self, key: &str) -> Option<u64> {
-        self.entries.get(key)?.tombstone_sseq
+        self.entries.get(key)?.sseq
     }
 
     fn put(
@@ -210,42 +244,38 @@ impl OperationExecutor for MapCrdt {
     }
 
     fn apply_rollback(&mut self, action: Self::Rollback) -> Result<(), DatatypeError> {
-        self.replace(action.key, action.previous)?;
+        self.replace_entry(action.key, action.previous, EditDirection::Rollback)?;
         Ok(())
     }
 }
 
 impl GarbageCollect for MapCrdt {
-    fn acknowledge_local_tombstones(
-        &mut self,
-        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
-    ) {
-        for (tx, accepted_sseq) in transactions {
-            for op in tx.iter() {
-                if let Some(key) = op.tombstone_key()
-                    && let Some(entry) = self.entries.get_mut(key)
-                {
-                    entry.acknowledge_remove(&Timestamp::new(op.lamport, &tx.cuid), accepted_sseq);
-                }
-            }
+    fn mark_tombstones_for_gc(&mut self, writer: &Cuid, op: &Operation, sseq: u64) {
+        if let OperationBody::MapRemove(body) = &op.body
+            && let Entry::Occupied(mut entry) = self.entries.entry(body.key.clone())
+            && entry
+                .get_mut()
+                .try_set_tombstone_sseq(&Timestamp::new(op.lamport, writer), sseq)
+        {
+            self.gc.bury(sseq, entry.key().clone());
         }
     }
 
     fn collect_tombstones(&mut self, safe_sseq: u64) {
-        if self.tombstone_count == 0 || safe_sseq == 0 {
-            return;
-        }
         let mut removed_count = 0;
         let mut removed_bytes = 0;
-        self.entries.retain(|key, entry| {
-            if entry.v.is_some() || entry.tombstone_sseq.is_none_or(|seq| seq > safe_sseq) {
-                return true;
+        while let Some((seq, keys)) = self.gc.sweep(safe_sseq) {
+            for key in keys {
+                if let Entry::Occupied(slot) = self.entries.entry(key)
+                    && slot.get().matches_tombstone_sseq(seq)
+                {
+                    removed_bytes += Self::entry_logical_bytes(slot.key(), Some(slot.get()))
+                        .expect("the removed entry is already accounted for");
+                    slot.remove();
+                    removed_count += 1;
+                }
             }
-            removed_count += 1;
-            removed_bytes += Self::entry_logical_bytes(key, Some(entry))
-                .expect("the removed entry is already accounted for");
-            false
-        });
+        }
         self.tombstone_count -= removed_count;
         self.tombstone_bytes -= removed_bytes;
         self.logical_bytes -= removed_bytes;

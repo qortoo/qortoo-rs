@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tracing::{instrument, warn};
 
 use crate::{
@@ -9,6 +11,7 @@ use crate::{
         push_pull::PushPullError,
     },
     observability::trace::add_span_event,
+    operations::transaction::Transaction,
     types::push_pull_pack::PushPullPack,
 };
 
@@ -119,8 +122,9 @@ impl<'a> PullHandler<'a> {
             .checkpoint
             .check_with(&self.pulled_ppp.checkpoint);
 
-        let local_sseqs = self.local_sseqs();
-        self.mutable.finish_pull(local_sseqs, self.pulled_ppp.state);
+        let pushed_sseqs = self.pushed_sseqs();
+        self.mutable
+            .finish_pull(pushed_sseqs, self.pulled_ppp.state);
         // Later pages may still contain older writes accepted before the boundary was issued.
         if self.pulled_ppp.state == DatatypeState::Subscribed && !self.pulled_ppp.has_more {
             self.mutable
@@ -134,17 +138,30 @@ impl<'a> PullHandler<'a> {
         })
     }
 
-    fn local_sseqs(&self) -> impl Iterator<Item = u64> + use<'a> {
-        let end = if self.pulled_ppp.has_snapshot() {
+    fn new_pulled_transactions(&self) -> &'a [Arc<Transaction>] {
+        // Skip remote transactions already applied before this page.
+        &self.pulled_ppp.transactions[self.skip..]
+    }
+
+    /// Yields sseqs for this client's pushed transactions newly acknowledged by this Pull history page.
+    fn pushed_sseqs(&self) -> impl Iterator<Item = u64> + use<'a> {
+        // Snapshots provide no per-transaction sseqs, so keep the range empty.
+        let end_sseq = if self.pulled_ppp.has_snapshot() {
             self.old_sseq
         } else {
             self.pulled_ppp.checkpoint.sseq
         };
-        let mut remote = self.pulled_ppp.transactions[self.skip..].iter().peekable();
-        // The validated page lists every remote transaction. Its gaps are local writes.
-        (self.old_sseq..end)
-            .map(|previous| previous + 1)
-            .filter(move |sseq| remote.next_if(|tx| tx.sseq == *sseq).is_none())
+        let mut new_pulled_txs = self.new_pulled_transactions().iter().peekable();
+
+        // Visit each new sseq through end_sseq, consuming remote matches in order.
+        // The validated page lists every remote write, so the gaps are local.
+        // For example, if sseq advances from 10 to 16 and remote writes are
+        // [12, 13, 15], the local writes are [11, 14, 16].
+        (self.old_sseq..=end_sseq).skip(1).filter(move |sseq| {
+            new_pulled_txs
+                .next_if(|pulled_tx| pulled_tx.sseq == *sseq)
+                .is_none()
+        })
     }
 
     fn handle_server_error(&mut self, error: &PushPullError) -> DatatypeErrorWithAction {
@@ -243,9 +260,9 @@ impl<'a> PullHandler<'a> {
     }
 
     fn execute_transactions(&mut self) -> Result<(), DatatypeErrorWithAction> {
-        for tx in &self.pulled_ppp.transactions[self.skip..] {
+        for pulled_tx in self.new_pulled_transactions() {
             self.mutable
-                .execute_remote_transaction(tx)
+                .execute_remote_transaction(pulled_tx)
                 .map_err(|e| e.mapping())?;
         }
         Ok(())
@@ -339,11 +356,11 @@ mod tests_push_handlers {
         let mut accepted = response(&mutable, CheckPoint::new(3, 3));
         accepted.sseq_gc_safe = 2;
         apply_pull(&accepted, &mut mutable, 3).unwrap();
-        assert_eq!(mutable.sseq_gc_safe, 3);
+        assert_eq!(mutable.sseq_gc_ack, 3);
         let mut invalid = response(&mutable, CheckPoint::new(3, 3));
         invalid.sseq_gc_safe = 4;
         assert!(apply_pull(&invalid, &mut mutable, 3).is_err());
-        assert_eq!(mutable.sseq_gc_safe, 3);
+        assert_eq!(mutable.sseq_gc_ack, 3);
         assert_eq!(mutable.checkpoint, CheckPoint::new(3, 3));
         assert_eq!(mutable.crdt.as_counter().unwrap().value(), 3);
     }
@@ -356,7 +373,7 @@ mod tests_push_handlers {
         failed.error =
             Some(crate::errors::push_pull::PushPullError::ServerInternalError("retry".into()));
         assert!(apply_pull(&failed, &mut mutable, 3).is_err());
-        assert_eq!(mutable.sseq_gc_safe, 0);
+        assert_eq!(mutable.sseq_gc_ack, 0);
         assert_eq!(mutable.checkpoint, CheckPoint::default());
         assert_eq!(mutable.push_buffer.iter().count(), 3);
     }
@@ -374,7 +391,7 @@ mod tests_push_handlers {
                 CheckPoint::new(acknowledged, acknowledged)
             );
             assert_eq!(mutable.push_buffer.mem_size, (3 - acknowledged) * tx_size);
-            assert_eq!(mutable.sseq_gc_safe, if acknowledged == 3 { 3 } else { 0 });
+            assert_eq!(mutable.sseq_gc_ack, if acknowledged == 3 { 3 } else { 0 });
             assert_eq!(
                 mutable.push_buffer.first_cseq,
                 if acknowledged == 3 { 0 } else { 2 }
@@ -644,7 +661,7 @@ mod tests_push_handlers {
             assert_eq!(mutable.attr.get_duid(), previous_duid);
             assert_eq!(mutable.op_id, previous_id);
             assert_eq!(mutable.checkpoint, CheckPoint::default());
-            assert_eq!(mutable.sseq_gc_safe, 0);
+            assert_eq!(mutable.sseq_gc_ack, 0);
             assert_eq!(mutable.push_buffer.iter().count(), 1);
             assert!(!mutable.is_transaction_record_empty());
         }
@@ -660,7 +677,7 @@ mod tests_push_handlers {
         assert!(mutable.is_transaction_record_empty());
         assert_eq!(mutable.checkpoint, CheckPoint::new(4, 1));
         assert_eq!(mutable.op_id.lamport, 12);
-        assert_eq!(mutable.sseq_gc_safe, 4);
+        assert_eq!(mutable.sseq_gc_ack, 4);
         assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("a"), Some(1));
         assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("zz"), Some(3));
         mutable.execute_local_operation(put()).unwrap();
@@ -670,7 +687,7 @@ mod tests_push_handlers {
         assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("a"), Some(1));
         assert!(mutable.needs_snapshot);
         assert_eq!(mutable.checkpoint, CheckPoint::default());
-        assert_eq!(mutable.sseq_gc_safe, 0);
+        assert_eq!(mutable.sseq_gc_ack, 0);
         apply_pull(&pack, &mut mutable, 1).unwrap();
         assert_eq!(mutable.crdt.as_map().unwrap().tombstone_sseq("a"), Some(1));
         assert_eq!(mutable.get_state(), DatatypeState::SubscribingOrCreating);
@@ -810,7 +827,7 @@ mod tests_push_handlers {
         assert_eq!(map.tombstone_sseq("own"), None);
         assert_eq!(mutable.checkpoint, CheckPoint::default());
         assert_eq!(mutable.push_buffer.iter().count(), 1);
-        assert_eq!(mutable.sseq_gc_safe, 0);
+        assert_eq!(mutable.sseq_gc_ack, 0);
 
         pack.transactions[1] = remote_tx(&writer, 3, 3, Operation::new_map_remove("other".into()));
         apply_pull(&pack, &mut mutable, 1).unwrap();
@@ -820,7 +837,7 @@ mod tests_push_handlers {
         assert_eq!(map.tombstone_sseq("own"), Some(1));
         assert_eq!(mutable.checkpoint, CheckPoint::new(3, 1));
         assert!(mutable.push_buffer.is_empty());
-        assert_eq!(mutable.sseq_gc_safe, 3);
+        assert_eq!(mutable.sseq_gc_ack, 3);
     }
 
     #[test]

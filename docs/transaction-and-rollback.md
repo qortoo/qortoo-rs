@@ -459,7 +459,7 @@ Transaction boundaries belong to `Crdt`. The server uses one rollback log per Pu
 | Shared mutable-state boundary and the effects gate held through dispatch and follow-up work | `src/datatypes/core.rs` (`prepare_state_effects`, `StateEffectsGuard`) |
 | Waiting to apply remote responses and recovery after local transaction cleanup | `src/datatypes/wired.rs` (`with_transaction_gate`) |
 | The public `transaction(tag, closure)` entry point | `src/datatypes/counter.rs`, `src/datatypes/variable.rs` |
-| Sequence checks and capacity limits on enqueue | `src/datatypes/push_buffer.rs` |
+| Sequence checks, cached transaction sizes, deletion positions and capacity limits | `src/datatypes/push_buffer.rs` |
 | Response checkpoint validation and reclamation after successful application | `src/datatypes/pull_handler.rs` (`validate_checkpoint`, `apply`) |
 | Rollback action families and the wrapper that routes them | `src/datatypes/crdts/` |
 | Counter arithmetic and its inverse | `src/datatypes/crdts/counter_crdt.rs` |

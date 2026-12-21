@@ -205,7 +205,8 @@ fn can_match_frozen_map_wire_fixtures() {
             entries.sort_unstable_by_key(|(key, _)| *key);
             for (index, (key, node)) in entries.into_iter().enumerate() {
                 if node.v.is_none() {
-                    accepted.entries.get_mut(key).unwrap().tombstone_sseq = Some(index as u64 + 1);
+                    let approved = TimedNode::tombstone(node.ts.clone(), Some(index as u64 + 1));
+                    accepted.replace(key.clone(), Some(approved)).unwrap();
                 }
             }
             let encoded = accepted

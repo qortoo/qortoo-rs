@@ -91,7 +91,7 @@ impl MapCrdt {
                     key,
                     lamport: entry.ts.lamport(),
                     cuid_index: cuid_indices[&entry.ts.cuid().to_bytes()],
-                    tombstone_sseq: entry.tombstone_sseq,
+                    tombstone_sseq: entry.sseq,
                     value: entry.v.as_ref().map(QValue::as_str),
                 };
                 used += 1;

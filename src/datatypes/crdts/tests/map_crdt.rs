@@ -44,6 +44,15 @@ fn local(
         .unwrap()
 }
 
+fn approve(map: &mut MapCrdt, key: &str, sseq: u64) {
+    let ts = map.entries[key].ts.clone();
+    map.mark_tombstones_for_gc(ts.cuid(), &operation(key, None, ts.lamport()), sseq);
+}
+
+fn first_candidate(map: &MapCrdt) -> Option<u64> {
+    map.gc.candidates().next().map(|(seq, _)| seq)
+}
+
 fn previous(outcome: &LocalOperationOutcome<MapRollbackAction>) -> Option<&[u8]> {
     let (LocalOperationOutcome::Applied {
         return_value: ReturnType::Map(value),
@@ -137,7 +146,7 @@ fn can_restore_absent_live_and_approved_tombstone_entries_in_reverse_order() {
     let mut map = MapCrdt::default();
     local(&mut map, "한 글/키\0", Some(b"1"), 1);
     local(&mut map, "한 글/키\0", None, 2);
-    map.entries.get_mut("한 글/키\0").unwrap().tombstone_sseq = Some(9);
+    approve(&mut map, "한 글/키\0", 9);
     let original = map.clone();
     let mut actions = Vec::new();
     for (key, value, lamport) in [
@@ -155,10 +164,8 @@ fn can_restore_absent_live_and_approved_tombstone_entries_in_reverse_order() {
         map.apply_rollback(action).unwrap();
     }
     assert_eq!(map, original);
-    assert_eq!(
-        map.entries.get("한 글/키\0").unwrap().tombstone_sseq,
-        Some(9)
-    );
+    assert_eq!(first_candidate(&map), Some(9));
+    assert_eq!(map.entries.get("한 글/키\0").unwrap().sseq, Some(9));
 }
 
 #[test]
@@ -239,13 +246,13 @@ fn can_advance_tombstones_without_decrementing_live_count_again() {
         (map.len(), map.tombstone_count, map.tombstone_bytes),
         (0, 1, 43)
     );
-    map.entries.get_mut("k").unwrap().tombstone_sseq = Some(10);
+    approve(&mut map, "k", 10);
     remote(&mut map, &operation("k", None, 3), "0000000000000001").unwrap();
     assert_eq!(
         (map.len(), map.tombstone_count, map.tombstone_bytes),
         (0, 1, 43)
     );
-    assert_eq!(map.entries.get("k").unwrap().tombstone_sseq, None);
+    assert_eq!(map.entries.get("k").unwrap().sseq, None);
     remote(&mut map, &operation("k", Some(b"1"), 2), "0000000000000001").unwrap();
     assert_eq!(map.shared_value("k"), None);
     remote(&mut map, &operation("k", Some(b"2"), 4), "0000000000000001").unwrap();
@@ -346,7 +353,7 @@ fn can_encode_exact_delete_sequences_without_trusting_standalone_bytes() {
     let bytes = map
         .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
-    map.entries.get_mut("gone").unwrap().tombstone_sseq = Some(99);
+    approve(&mut map, "gone", 99);
     let approved = map
         .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
@@ -362,6 +369,7 @@ fn can_encode_exact_delete_sequences_without_trusting_standalone_bytes() {
     assert_eq!(map.logical_state_bytes(), recounted);
     assert_eq!(decoded.logical_state_bytes(), recounted);
     assert_eq!(decoded.tombstone_sseq("gone"), Some(99));
+    assert_eq!(first_candidate(&decoded), Some(99));
     assert_eq!(
         (
             decoded.len(),
@@ -450,9 +458,10 @@ fn can_recount_map_entries_after_collecting_only_eligible_tombstones() {
     local(&mut map, "live", Some(b"null"), 6);
 
     map.collect_tombstones(2);
+    assert_eq!(first_candidate(&map), Some(3));
     assert!(!map.entries.contains_key("eligible"));
     assert_eq!(map.tombstone_sseq("later"), Some(3));
-    assert_eq!(map.entries.get("pending").unwrap().tombstone_sseq, None);
+    assert_eq!(map.entries.get("pending").unwrap().sseq, None);
     assert_eq!(
         map.shared_value("live").as_deref(),
         Some(b"null".as_slice())
@@ -503,7 +512,7 @@ fn can_share_map_operation_keys_and_values_with_new_entries() {
     let (stored_key, tombstone) = map.entries.get_key_value("deleted").unwrap();
     assert!(Arc::ptr_eq(&deleted_key, stored_key));
     assert!(tombstone.v.is_none());
-    assert_eq!(tombstone.tombstone_sseq, Some(2));
+    assert_eq!(tombstone.sseq, Some(2));
 }
 
 #[test]
@@ -526,4 +535,106 @@ fn can_reject_state_size_overflow_without_changing_the_map() {
         "[E202] internal error: execute operation: logical state size exceeds its accounting range"
     );
     assert_eq!(map, before);
+}
+
+#[test]
+fn can_discard_a_stale_candidate_and_collect_a_late_local_approval() {
+    let mut map = MapCrdt::default();
+    let writer = Cuid::new();
+    for (key, seq) in [("old", 2), ("later", 8)] {
+        let op = operation(key, None, seq);
+        map.apply_remote(&OperationContext::try_new(&op, &writer, Some(seq)).unwrap())
+            .unwrap();
+    }
+    local(&mut map, "pending", Some(b"1"), 3);
+    local(&mut map, "pending", None, 4);
+    local(&mut map, "old", Some(b"2"), 5);
+
+    // Replacing the earliest tombstone leaves its candidate until collection.
+    let before_gc = map.clone();
+    map.collect_tombstones(2);
+    assert_eq!(map, before_gc);
+    assert_eq!(first_candidate(&map), Some(8));
+    assert!(map.gc.sweep(7).is_none());
+
+    // An earlier local transaction can be acknowledged after a later remote one.
+    approve(&mut map, "pending", 6);
+    assert_eq!(first_candidate(&map), Some(6));
+    map.collect_tombstones(6);
+    assert!(!map.entries.contains_key("pending"));
+    assert_eq!(first_candidate(&map), Some(8));
+    map.collect_tombstones(8);
+    assert_eq!(first_candidate(&map), None);
+    assert_eq!(map.shared_value("old").as_deref(), Some(b"2".as_slice()));
+}
+
+#[test]
+fn can_ignore_an_approval_for_a_superseded_remove() {
+    let mut map = MapCrdt::default();
+    local(&mut map, "k", Some(b"1"), 1);
+    local(&mut map, "k", None, 2);
+    local(&mut map, "k", Some(b"2"), 3);
+    local(&mut map, "k", None, 4);
+    map.mark_tombstones_for_gc(&Cuid::new_nil(), &operation("k", None, 2), 2);
+    assert_eq!(first_candidate(&map), None);
+    map.collect_tombstones(2);
+    assert_eq!(map.tombstone_count, 1);
+    approve(&mut map, "k", 4);
+    map.collect_tombstones(4);
+    assert_eq!(map.tombstone_count, 0);
+}
+
+#[test]
+fn can_retry_a_rejected_batch_without_retaining_tentative_map_deletions() {
+    let writer = Cuid::new();
+    let mut map = MapCrdt::default();
+    let original = operation("a", None, 1);
+    map.apply_remote(&OperationContext::try_new(&original, &writer, Some(1)).unwrap())
+        .unwrap();
+    let mut crdt = Crdt::Map(map);
+    let mut tx = Transaction::new(&writer, 2);
+    tx.sseq = 2;
+    tx.push_operation(operation("a", None, 2));
+    tx.push_operation(operation("b", None, 3));
+    let mut invalid = Operation::new_counter_increase(1);
+    invalid.set_lamport(4);
+    tx.push_operation(invalid);
+    for _ in 0..3 {
+        let mut clock = 1;
+        let result = crdt.with_remote_batch(|batch| batch.apply_transaction(&tx, &mut clock));
+        assert!(result.is_err());
+        let Crdt::Map(map) = &crdt else {
+            unreachable!()
+        };
+        assert_eq!(map.tombstone_sseq("a"), Some(1));
+        assert!(!map.entries.contains_key("b"));
+        assert!(
+            map.gc
+                .candidates()
+                .map(|(seq, key)| (seq, key.as_ref()))
+                .eq([(1, "a")])
+        );
+    }
+}
+
+#[test]
+fn can_collect_a_redeleted_key_once_after_its_earlier_group_expires() {
+    let writer = Cuid::new();
+    let mut map = MapCrdt::default();
+    for (lamport, value, seq) in [
+        (1, None, 1),
+        (2, None, 2),
+        (3, Some(b"1".as_slice()), 2),
+        (4, None, 2),
+    ] {
+        let op = operation("k", value, lamport);
+        map.apply_remote(&OperationContext::try_new(&op, &writer, Some(seq)).unwrap())
+            .unwrap();
+    }
+    map.collect_tombstones(1);
+    assert_eq!(map.tombstone_sseq("k"), Some(2));
+    assert_eq!(map.tombstone_count, 1);
+    map.collect_tombstones(2);
+    assert_eq!(map, MapCrdt::default());
+    assert_eq!(first_candidate(&map), None);
 }

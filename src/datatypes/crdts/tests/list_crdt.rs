@@ -5,7 +5,7 @@ use crate::{
     DatatypeError, QValue,
     datatypes::{
         common::ReturnType,
-        crdts::{Crdt, OperationExecutor, tests::permutations},
+        crdts::{Crdt, GarbageCollect, OperationExecutor, tests::permutations},
     },
     operations::{Operation, transaction::Transaction},
     types::{
@@ -49,11 +49,11 @@ fn execute(
 
 fn check(list: &ListCrdt, expected: &[&str]) {
     assert_eq!(list.len(), expected.len());
-    list.nodes.check_links();
+    list.nodes.check_invariants();
     let mut bytes = 0;
     let mut visible = Vec::new();
     for (_, node) in list.nodes.iter() {
-        bytes += 70;
+        bytes += 62;
         if let Some(value) = &node.v {
             bytes += value.len() as u64;
             visible.push(std::str::from_utf8(value).unwrap());
@@ -309,6 +309,7 @@ fn can_skip_deleted_targets_and_reverse_mixed_batches() {
         (insert, ListCrdt::default()),
     ] {
         list.apply_rollback(action).unwrap();
+        list.nodes.check_invariants();
         assert!(list == expected);
     }
 }
@@ -457,16 +458,19 @@ fn can_revert_list_operations_across_a_rejected_server_batch() {
     let mut invalid = Operation::new_counter_increase(1);
     invalid.set_lamport(3);
     second.push_operation(invalid);
-    let result = crdt.with_remote_batch(|batch| {
-        let mut clock = 0;
-        batch.apply_transaction(&first, &mut clock)?;
-        batch.apply_transaction(&second, &mut clock)
-    });
-    assert!(result.is_err());
-    let Crdt::List(list) = &crdt else {
-        unreachable!()
-    };
-    check(list, &[]);
+    for _ in 0..3 {
+        let result = crdt.with_remote_batch(|batch| {
+            let mut clock = 0;
+            batch.apply_transaction(&first, &mut clock)?;
+            batch.apply_transaction(&second, &mut clock)
+        });
+        assert!(result.is_err());
+        let Crdt::List(list) = &crdt else {
+            unreachable!()
+        };
+        check(list, &[]);
+        assert_eq!(list.nodes.candidate_count(), 0);
+    }
 }
 
 #[test]
@@ -591,7 +595,7 @@ fn can_reject_state_size_overflow_without_partial_insertions() {
     let mut list = ListCrdt::default();
     apply(&mut list, &timestamp(1, 1), None, &["1"]).unwrap();
     let next_ts = timestamp(2, 2);
-    list.logical_bytes = u64::MAX - 71;
+    list.logical_bytes = u64::MAX - list.logical_state_bytes();
     let before = list.clone();
     assert!(apply(&mut list, &next_ts, None, &["1", "2"]).is_err());
     assert!(list == before);
@@ -608,19 +612,19 @@ fn can_rollback_independent_deletion_and_approval_changes() {
     let local = execute(&mut list, &timestamp(1, 8), delete.clone(), None)
         .unwrap()
         .unwrap();
-    assert_eq!(list.nodes.node_by_id(&id).unwrap().tombstone_sseq, None);
+    assert_eq!(list.nodes.node_by_id(&id).unwrap().sseq, None);
     let pending = list.clone();
     let remote = execute(&mut list, &timestamp(2, 7), delete.clone(), Some(6))
         .unwrap()
         .unwrap();
     assert_eq!(list.nodes.node_by_id(&id).unwrap().ts, timestamp(1, 8));
-    assert_eq!(list.nodes.node_by_id(&id).unwrap().tombstone_sseq, Some(6));
+    assert_eq!(list.nodes.node_by_id(&id).unwrap().sseq, Some(6));
     let acknowledged = list.clone();
     let newer = execute(&mut list, &timestamp(3, 9), delete, Some(4))
         .unwrap()
         .unwrap();
     assert_eq!(list.nodes.node_by_id(&id).unwrap().ts, timestamp(3, 9));
-    assert_eq!(list.nodes.node_by_id(&id).unwrap().tombstone_sseq, Some(6));
+    assert_eq!(list.nodes.node_by_id(&id).unwrap().sseq, Some(6));
     list.apply_rollback(newer).unwrap();
     assert!(list == acknowledged);
     list.apply_rollback(remote).unwrap();
@@ -651,9 +655,10 @@ fn can_detect_a_late_id_collision_after_the_first_element_was_collected() {
     let mut list = ListCrdt::default();
     let ts = timestamp(1, 1);
     apply(&mut list, &ts, None, &["1", "2"]).unwrap();
-    list.nodes.unlink_batch_from_id(&ElementId::new(&ts, 0), 1);
-    list.live_count -= 1;
-    list.logical_bytes -= 71;
+    let delete = Operation::new_list_delete(vec![ElementId::new(&ts, 0)]);
+    execute(&mut list, &timestamp(1, 2), delete, Some(2)).unwrap();
+    list.collect_tombstones(2);
+    assert!(list.nodes.node_by_id(&ElementId::new(&ts, 0)).is_none());
     let before = list.clone();
     assert!(apply(&mut list, &ts, None, &["1", "2"]).is_err());
     assert!(list == before);
@@ -706,7 +711,7 @@ fn can_resume_list_edits_from_a_snapshot_in_link_order() {
             Some(7),
         )
         .unwrap();
-        list.nodes.check_links();
+        list.nodes.check_invariants();
     };
     let mut expected = replay.clone();
     edit(&mut expected);
@@ -728,6 +733,11 @@ fn can_resume_list_edits_from_a_snapshot_in_link_order() {
             assert_eq!(restored.visible_ids(31, 1).unwrap().next(), Some(&last));
             edit(&mut restored);
             assert_eq!(restored, expected);
+            restored.collect_tombstones(4);
+            assert!(restored.nodes.node_by_id(&deleted).is_some());
+            restored.collect_tombstones(5);
+            assert!(restored.nodes.node_by_id(&deleted).is_none());
+            restored.nodes.check_invariants();
         }
     }
 }
@@ -776,4 +786,86 @@ fn can_continue_the_writer_clock_after_an_empty_list_snapshot() {
         list.predecessor_id(1).unwrap(),
         Some(&ElementId::new(&Timestamp::new(13, &writer), 0))
     );
+}
+
+#[test]
+fn can_collect_only_approved_list_ids_and_reuse_their_slots() {
+    let mut list = ListCrdt::default();
+    let ts = timestamp(1, 1);
+    apply(&mut list, &ts, None, &["1", "2", "3", "4", "5"]).unwrap();
+    let id = |i| ElementId::new(&ts, i);
+    let mut delete = Operation::new_list_delete(vec![id(0), id(1), id(4)]);
+    delete.set_lamport(8);
+    execute(&mut list, &timestamp(1, 8), delete.clone(), None).unwrap();
+    execute(
+        &mut list,
+        &timestamp(2, 7),
+        Operation::new_list_delete(vec![id(1)]),
+        Some(6),
+    )
+    .unwrap();
+    execute(
+        &mut list,
+        &timestamp(1, 9),
+        Operation::new_list_delete(vec![id(3)]),
+        None,
+    )
+    .unwrap();
+    list.mark_tombstones_for_gc(ts.cuid(), &delete, 4);
+    list.collect_tombstones(3);
+    assert_eq!(list.nodes.len(), 5);
+    list.collect_tombstones(5);
+    list.nodes.check_invariants();
+    assert_eq!(list.nodes.len(), 3);
+    assert_eq!(list.logical_state_bytes(), 3 * 62 + 1);
+    assert_eq!(list.nodes.node_by_id(&id(1)).unwrap().sseq, Some(6));
+    list.collect_tombstones(6);
+    list.nodes.check_invariants();
+    assert_eq!(list.nodes.len(), 2);
+    assert!(list.nodes.node_by_id(&id(1)).is_none());
+    assert!(list.nodes.node_by_id(&id(3)).is_some());
+    apply(&mut list, &timestamp(1, 10), Some(id(2)), &["6", "7", "8"]).unwrap();
+    list.nodes.check_invariants();
+    assert_eq!(list.shared_live_values(), ["3", "6", "7", "8"].map(json));
+    assert_eq!(list.logical_state_bytes(), 5 * 62 + 4);
+}
+
+#[test]
+fn can_rewind_approvals_then_collect_only_the_latest_eligible_slots() {
+    let mut list = ListCrdt::default();
+    let created = timestamp(1, 1);
+    apply(&mut list, &created, None, &["1", "2", "3", "4"]).unwrap();
+    let id = |i| ElementId::new(&created, i);
+    let delete = |list: &mut ListCrdt, seq, targets: &[u32]| {
+        let op = Operation::new_list_delete(targets.iter().copied().map(id).collect());
+        execute(list, &timestamp(2, seq), op, Some(seq))
+            .unwrap()
+            .unwrap()
+    };
+
+    delete(&mut list, 2, &[0]);
+    delete(&mut list, 4, &[0]);
+    // The stale candidate must not reclaim the slot protected by the later deletion.
+    list.collect_tombstones(2);
+    assert_eq!(list.nodes.len(), 4);
+    let batch = delete(&mut list, 6, &[1, 0, 2]);
+    let later = delete(&mut list, 7, &[3, 1]);
+    list.apply_rollback(later).unwrap();
+    list.nodes.check_invariants();
+    list.apply_rollback(batch).unwrap();
+    check(&list, &["2", "3", "4"]);
+
+    let slot = list.nodes.slot_for_id(&id(0)).unwrap();
+    list.collect_tombstones(4);
+    assert!(list.nodes.node_by_id(&id(0)).is_none());
+    let next = timestamp(1, 8);
+    apply(&mut list, &next, None, &["5"]).unwrap();
+    assert_eq!(
+        list.nodes.slot_for_id(&ElementId::new(&next, 0)),
+        Some(slot)
+    );
+    delete(&mut list, 9, &[1, 3]);
+    list.collect_tombstones(9);
+    check(&list, &["5", "3"]);
+    assert_eq!(list.nodes.candidate_count(), 0);
 }

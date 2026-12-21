@@ -25,7 +25,7 @@ assert_eq!(map.to_json()?, serde_json::json!({"theme": "light", "backup": "dark"
 `len`, `is_empty`, and `contains_key` report only live entries.
 `Datatype::to_json()` returns the live entries as a JSON object. `get(key)` returns `Option<QValue>` with the same distinction between a missing key and JSON `null`. Use `map.get(key).map(|v| v.deserialize::<String>()).transpose()?` to decode an optional string.
 `Datatype::get_state_bytes()` includes both live entries and tombstones. Each entry
-contributes its UTF-8 key length plus 42 metadata bytes. A live entry also contributes
+contributes its UTF-8 key length plus 42 metadata bytes (8 for the key length field and 34 for [node metadata](core-types.md)). A live entry also contributes
 its stored JSON byte length. The result includes pending local writes.
 Use `transaction` and its callback handle to commit multiple writes together.
 Datatype handlers receive a `DatatypeSet::Map` variant for Map events. Include this variant
@@ -40,7 +40,7 @@ acknowledged local Remove whose key and timestamp still match the current tombst
 See [connectivity](connectivity.md) for the page acknowledgement contract.
 A subscription snapshot carries the exact server sequence of each winning Remove.
 LocalConnectivity removes a tombstone once its sequence falls within the server's GC boundary.
-Subscribed clients apply the same rule after processing the final Pull page.
+Subscribed clients apply the same rule after processing the final Pull page. A key can occur in several [candidate groups](operation-complexity.md#garbage-collection). Reinserting the key or winning with a later Remove makes the old candidate harmless because its sequence no longer matches the entry.
 
 ## Model
 

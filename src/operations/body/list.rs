@@ -39,7 +39,7 @@ pub struct ListDeleteBody {
 impl OperationBodyProperties for ListInsertBody {
     fn size(&self) -> u64 {
         let predecessor_bytes = if self.predecessor_id.is_some() {
-            ElementId::SIZE
+            ElementId::LOGICAL_BYTES
         } else {
             0
         };
@@ -50,32 +50,24 @@ impl OperationBodyProperties for ListInsertBody {
                 .map(|value| value.len() as u64)
                 .sum::<u64>()
     }
-
-    fn tombstone_key(&self) -> Option<&str> {
-        None
-    }
 }
 
 impl OperationBodyProperties for ListUpdateBody {
     fn size(&self) -> u64 {
         self.entries
             .iter()
-            .map(|(_, value)| ElementId::SIZE + value.len() as u64)
+            .map(|(_, value)| ElementId::LOGICAL_BYTES + value.len() as u64)
             .sum()
-    }
-
-    fn tombstone_key(&self) -> Option<&str> {
-        None
     }
 }
 
 impl OperationBodyProperties for ListDeleteBody {
     fn size(&self) -> u64 {
-        self.targets.len() as u64 * ElementId::SIZE
+        self.targets.len() as u64 * ElementId::LOGICAL_BYTES
     }
 
-    fn tombstone_key(&self) -> Option<&str> {
-        None
+    fn can_create_tombstone(&self) -> bool {
+        true
     }
 }
 
@@ -154,7 +146,6 @@ mod tests {
             (delete, 56, "ListDelete(count:2)"),
         ] {
             assert_eq!(op.body.size(), bytes);
-            assert_eq!(op.tombstone_key(), None);
             assert_eq!(op.body.to_string(), text);
             assert_eq!(format!("{:?}", op.body), text);
         }

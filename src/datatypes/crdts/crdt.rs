@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use derive_more::Display;
 
 use super::{
@@ -13,17 +11,14 @@ use super::{
 use crate::{
     DataType, DatatypeError, SnapshotCompression, SnapshotLimits, SnapshotWriteOptions,
     errors::{datatypes::InternalReason, messages::datatype as msg},
-    operations::transaction::Transaction,
-    types::operation_context::OperationContext,
+    operations::{Operation, transaction::Transaction},
+    types::{operation_context::OperationContext, uid::Cuid},
 };
 
-/// Datatype-specific approval and reclamation of tombstones.
+/// Datatype-specific marking and reclamation of tombstones.
 pub(crate) trait GarbageCollect {
-    /// Records each accepted transaction’s server sequence on its still-current local tombstones.
-    fn acknowledge_local_tombstones(
-        &mut self,
-        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
-    );
+    /// Records the server sequence to mark tombstones from one local deletion for future GC.
+    fn mark_tombstones_for_gc(&mut self, writer: &Cuid, op: &Operation, sseq: u64);
 
     /// Reclaims eligible tombstones with an accepted sequence at or below the safe boundary.
     fn collect_tombstones(&mut self, safe_sseq: u64);
@@ -260,22 +255,19 @@ impl OperationExecutor for Crdt {
 }
 
 impl GarbageCollect for Crdt {
-    fn acknowledge_local_tombstones(
-        &mut self,
-        transactions: impl Iterator<Item = (Arc<Transaction>, u64)>,
-    ) {
+    fn mark_tombstones_for_gc(&mut self, writer: &Cuid, op: &Operation, sseq: u64) {
         match self {
-            Self::Map(map) => map.acknowledge_local_tombstones(transactions),
-            // Retain List predecessors until List GC is enabled.
-            Self::Counter(_) | Self::Variable(_) | Self::List(_) => {}
+            Self::Map(map) => map.mark_tombstones_for_gc(writer, op, sseq),
+            Self::List(list) => list.mark_tombstones_for_gc(writer, op, sseq),
+            Self::Counter(_) | Self::Variable(_) => {}
         }
     }
 
     fn collect_tombstones(&mut self, safe_sseq: u64) {
         match self {
             Self::Map(map) => map.collect_tombstones(safe_sseq),
-            // Retain List predecessors until List GC is enabled.
-            Self::Counter(_) | Self::Variable(_) | Self::List(_) => {}
+            Self::List(list) => list.collect_tombstones(safe_sseq),
+            Self::Counter(_) | Self::Variable(_) => {}
         }
     }
 }

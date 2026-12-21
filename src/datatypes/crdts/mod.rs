@@ -1,6 +1,7 @@
 pub mod counter_crdt;
 mod crdt;
 mod execution;
+mod garbage_collector;
 mod list_arena;
 mod list_crdt;
 mod map_crdt;

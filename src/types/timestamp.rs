@@ -1,6 +1,6 @@
 use std::fmt::{Debug, Display, Formatter};
 
-use crate::types::uid::Cuid;
+use crate::types::uid::{Cuid, UID_LEN};
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) struct Timestamp {
@@ -9,6 +9,9 @@ pub(crate) struct Timestamp {
 }
 
 impl Timestamp {
+    /// Logical bytes for the Lamport clock and writer CUID.
+    pub(crate) const LOGICAL_BYTES: u64 = size_of::<u64>() as u64 + UID_LEN as u64;
+
     /// Returns the synthetic timestamp used by CRDT initial states.
     ///
     /// CRDTs that use this sentinel must reserve Lamport zero and require

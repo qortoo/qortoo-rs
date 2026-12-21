@@ -82,12 +82,14 @@ For a [transaction](transaction-and-rollback.md) with `t` recorded writes, start
 | Phase | Time | What contributes to the cost |
 |---|---|---|
 | Execute | Sum of the individual call costs | Reads, writes and returned values |
-| Commit | O(t) | Check the size of the transaction |
+| Commit | O(t) | Measure the transaction and record deletion positions for acknowledgement |
 | Rollback | O(t) for fixed-size keys | Undo recorded writes in reverse order |
 
 For List, add the total number of elements edited across the recorded writes to the commit and rollback bounds. One batch counts as one write but can contain many elements.
 
 For Map rollback, add the cost of processing the keys of the reverted writes, proportional to their total byte length. Restoring previous values requires no JSON decoding.
+
+The [push buffer](connectivity.md) stores one size per queued transaction and one position per deletion operation. A single List deletion covering many IDs uses one position. During sync, processing the acknowledged prefix visits each transaction and only its indexed deletion operations. List still checks every deletion target. Map still checks the current key and timestamp. Recording eligible deletions adds the [candidate registration cost](#garbage-collection).
 
 A transaction can retain previous values until it commits or rolls back. Replacing a large value repeatedly can increase peak memory even when the final state is small.
 
@@ -120,10 +122,14 @@ Map export scans the allocated capacity and builds an ordered JSON object by def
 
 Removing a live Map entry reduces `len()` immediately. Its tombstone prevents older writes from bringing the value back and counts toward `get_state_bytes` until [garbage collection](connectivity.md#pending-aware-gc-coordination) can safely reclaim it.
 
-| Map cleanup condition | Time |
-|---|---|
-| No tombstones or the safe sequence number is zero | O(1) |
-| Scan for tombstones eligible for removal | O(C) |
+Map and List group candidates by approved deletion sequence in a B-tree. With `G` groups, registering a candidate takes amortized O(log(G + 2)) time. Checking the earliest group or removing one group costs O(log(G + 2)) at most. Collection stops at the first group above the safe boundary. It checks only candidates in the groups it removes.
+
+| Datatype | Expected work per candidate | Stored reference |
+|---|---|---|
+| Map | O(1) for fixed-size keys, plus hashing and comparing variable-length keys | Shared key |
+| List | O(1) to check the slot and unlink an eligible node, including ID removal | Slot number |
+
+A later edit can leave a stale candidate until its group reaches the safe boundary. Memory therefore grows with registrations awaiting collection, including superseded approvals. A rejected batch removes its own registrations during rollback. Restoring a snapshot registers each retained approved deletion once. Each reclaimed List tombstone releases 62 logical bytes and leaves a slot available for reuse.
 
 ### Snapshots
 
@@ -142,4 +148,4 @@ Map snapshots sort all retained keys, including keys for tombstones. Two Maps wi
 
 - Local calls and value conversion — [Counter](../src/datatypes/counter.rs), [Variable](../src/datatypes/variable.rs), [Map](../src/datatypes/map.rs), [List](../src/datatypes/list.rs) and [QValue](../src/types/value.rs)
 - Applying and undoing changes — [Counter](../src/datatypes/crdts/counter_crdt.rs), [Variable](../src/datatypes/crdts/variable_crdt.rs), [Map](../src/datatypes/crdts/map_crdt.rs), [List](../src/datatypes/crdts/list_crdt.rs), [conflict resolution](../src/types/operation_context.rs) and [transaction code map](transaction-and-rollback.md#code-map)
-- Whole-state work — [JSON export](../src/datatypes/transactional.rs), [Map garbage collection](../src/datatypes/crdts/map_crdt.rs), [Map snapshots](../src/datatypes/crdts/snapshot/map.rs) and [List snapshots](../src/datatypes/crdts/snapshot/list.rs)
+- Whole-state work — [JSON export](../src/datatypes/transactional.rs), [Map garbage collection](../src/datatypes/crdts/map_crdt.rs), [List garbage collection](../src/datatypes/crdts/list_arena.rs), [Map snapshots](../src/datatypes/crdts/snapshot/map.rs) and [List snapshots](../src/datatypes/crdts/snapshot/list.rs)

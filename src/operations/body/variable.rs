@@ -29,10 +29,6 @@ impl OperationBodyProperties for VariableSetBody {
     fn size(&self) -> u64 {
         self.value.len() as u64
     }
-
-    fn tombstone_key(&self) -> Option<&str> {
-        None
-    }
 }
 
 impl Operation {

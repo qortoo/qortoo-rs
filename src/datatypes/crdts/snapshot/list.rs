@@ -51,7 +51,7 @@ impl SnapshotCodec for ListCrdt {
                     current_lamport: node.ts.lamport(),
                     current_cuid_index: indices[&node.ts.cuid().to_bytes()],
                     value: node.v.as_ref().map(QValue::as_str),
-                    tombstone_sseq: node.tombstone_sseq,
+                    tombstone_sseq: node.sseq,
                 };
             }
             let bytes = encode_payload!(codec, &block)?;

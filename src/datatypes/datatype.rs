@@ -53,7 +53,7 @@ pub trait Datatype {
     /// transaction. Counter uses 8 bytes. Variable uses its stored JSON byte
     /// length. Each Map entry uses 42 metadata bytes plus its UTF-8 key length
     /// and, for a live entry, its stored JSON byte length.
-    /// Each List element uses 70 metadata bytes plus its JSON length while live.
+    /// Each List element uses 62 metadata bytes plus its JSON length while live.
     /// Heap allocation, serialized snapshots, and buffered operations have separate sizes.
     fn get_state_bytes(&self) -> u64;
     /// Returns the server sequence recorded in this client's sync checkpoint.

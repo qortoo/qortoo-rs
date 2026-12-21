@@ -42,10 +42,6 @@ impl OperationBodyProperties for MapPutBody {
     fn size(&self) -> u64 {
         (self.key.len() + self.value.len()) as u64
     }
-
-    fn tombstone_key(&self) -> Option<&str> {
-        None
-    }
 }
 
 impl OperationBodyProperties for MapRemoveBody {
@@ -53,8 +49,8 @@ impl OperationBodyProperties for MapRemoveBody {
         self.key.len() as u64
     }
 
-    fn tombstone_key(&self) -> Option<&str> {
-        Some(&self.key)
+    fn can_create_tombstone(&self) -> bool {
+        true
     }
 }
 
