@@ -164,10 +164,13 @@ impl List {
     pub fn get_many(&self, pos: usize, count: usize) -> Result<Vec<QValue>, DatatypeError> {
         let crdt = self.datatype.read_crdt();
         let list = Self::list_crdt(&crdt);
-        Ok(list
-            .visible_entries(pos, count)?
-            .map(|(_, v)| v.clone())
-            .collect())
+        if pos == 0 && count != 0 && count == list.len() {
+            return Ok(list.shared_live_values());
+        }
+        let entries = list.visible_entries(pos, count)?;
+        let mut values = Vec::with_capacity(count);
+        values.extend(entries.map(|(_, value)| value.clone()));
+        Ok(values)
     }
 
     datatype_instrument! {

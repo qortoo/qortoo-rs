@@ -1,3 +1,4 @@
+mod arena_index;
 pub mod counter_crdt;
 mod crdt;
 mod execution;
@@ -5,6 +6,7 @@ mod garbage_collector;
 mod list_arena;
 mod list_crdt;
 mod map_crdt;
+mod sequence_b_plus_tree;
 mod snapshot;
 mod timed_node;
 mod variable_crdt;

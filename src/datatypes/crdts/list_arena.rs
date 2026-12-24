@@ -1,39 +1,32 @@
-use std::{collections::HashMap, num::NonZeroUsize};
+use std::collections::HashMap;
 
 use super::{
+    arena_index::ArenaIndex,
     garbage_collector::{EditDirection, GarbageCollector},
+    sequence_b_plus_tree::SequenceBPlusTree,
     timed_node::TimedNode,
 };
 use crate::{QValue, types::element_id::ElementId};
-
-/// One-based so an optional link fits in one machine word. Slots never leave the list.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct SlotId(NonZeroUsize);
-
-impl SlotId {
-    fn index(self) -> usize {
-        self.0.get() - 1
-    }
-}
 
 #[cfg_attr(test, derive(Clone))]
 struct Entry {
     id: ElementId,
     node: TimedNode,
-    prev: Option<SlotId>,
-    next: Option<SlotId>,
+    prev: Option<ArenaIndex>,
+    next: Option<ArenaIndex>,
 }
 
-/// Links define RGA order, including tombstones. Only unlinked slots can be reused.
+/// Links define RGA order, including tombstones. An arena index can be reused only after its entry is unlinked.
 #[derive(Default)]
 #[cfg_attr(test, derive(Clone))]
 pub(super) struct ListArena {
-    slots: Vec<Option<Entry>>,
-    free: Vec<SlotId>,
-    mapping: HashMap<ElementId, SlotId>,
-    head: Option<SlotId>,
-    tail: Option<SlotId>,
-    gc: GarbageCollector<SlotId>,
+    entries: Vec<Option<Entry>>,
+    free: Vec<ArenaIndex>,
+    mapping: HashMap<ElementId, ArenaIndex>,
+    head: Option<ArenaIndex>,
+    tail: Option<ArenaIndex>,
+    positions: SequenceBPlusTree,
+    gc: GarbageCollector<ArenaIndex>,
 }
 
 impl ListArena {
@@ -41,25 +34,24 @@ impl ListArena {
         self.mapping.len()
     }
 
-    fn entry_at_slot(&self, slot: SlotId) -> &Entry {
-        self.slots[slot.index()]
+    fn entry(&self, index: ArenaIndex) -> &Entry {
+        self.entries[index.get()]
             .as_ref()
-            .expect("occupied list slot")
+            .expect("occupied arena entry")
     }
 
-    fn entry_at_slot_mut(&mut self, slot: SlotId) -> &mut Entry {
-        self.slots[slot.index()]
+    fn entry_mut(&mut self, index: ArenaIndex) -> &mut Entry {
+        self.entries[index.get()]
             .as_mut()
-            .expect("occupied list slot")
+            .expect("occupied arena entry")
     }
 
-    pub(super) fn slot_for_id(&self, id: &ElementId) -> Option<SlotId> {
+    pub(super) fn index_of(&self, id: &ElementId) -> Option<ArenaIndex> {
         self.mapping.get(id).copied()
     }
 
     pub(super) fn node_by_id(&self, id: &ElementId) -> Option<&TimedNode> {
-        self.slot_for_id(id)
-            .map(|slot| &self.entry_at_slot(slot).node)
+        self.index_of(id).map(|index| &self.entry(index).node)
     }
 
     pub(super) fn swap_node(
@@ -68,122 +60,136 @@ impl ListArena {
         replacement: &mut TimedNode,
         change: EditDirection,
     ) {
-        let slot = self.mapping[id];
-        let current = &mut self.entry_at_slot_mut(slot).node;
+        let index = self.mapping[id];
+        let current = &mut self.entry_mut(index).node;
         let old = current.sseq;
         let new = replacement.sseq;
+        let visibility_changed = current.v.is_some() != replacement.v.is_some();
         std::mem::swap(current, replacement);
-        self.gc.track(&slot, old, new, change);
+        if visibility_changed {
+            self.positions.toggle(index);
+        }
+        self.gc.track(&index, old, new, change);
     }
 
     pub(super) fn mark_tombstone_for_gc(&mut self, id: &ElementId, sseq: u64) {
-        let Some(slot) = self.slot_for_id(id) else {
+        let Some(index) = self.index_of(id) else {
             return;
         };
-        let node = &mut self.entry_at_slot_mut(slot).node;
+        let node = &mut self.entry_mut(index).node;
         debug_assert!(node.v.is_none());
         // The last accepted deletion need not have the greatest timestamp.
         if node.sseq.is_none_or(|previous| previous < sseq) {
             node.sseq = Some(sseq);
-            self.gc.bury(sseq, slot);
+            self.gc.bury(sseq, index);
         }
     }
 
-    fn next_slot_after(&self, previous: Option<SlotId>) -> Option<SlotId> {
+    fn next_index(&self, previous: Option<ArenaIndex>) -> Option<ArenaIndex> {
         match previous {
-            Some(slot) => self.entry_at_slot(slot).next,
+            Some(index) => self.entry(index).next,
             None => self.head,
         }
     }
 
-    fn entries_from_slot(
+    fn entries_from(
         &self,
-        mut cursor: Option<SlotId>,
-    ) -> impl Iterator<Item = (SlotId, &Entry)> {
+        mut cursor: Option<ArenaIndex>,
+    ) -> impl Iterator<Item = (ArenaIndex, &Entry)> {
         std::iter::from_fn(move || {
-            let slot = cursor?;
-            let entry = self.entry_at_slot(slot);
+            let index = cursor?;
+            let entry = self.entry(index);
             cursor = entry.next;
-            Some((slot, entry))
+            Some((index, entry))
         })
     }
 
-    pub(super) fn successors_after_slot(
+    pub(super) fn successors_after(
         &self,
-        previous: Option<SlotId>,
-    ) -> impl Iterator<Item = (SlotId, &ElementId)> {
-        self.entries_from_slot(self.next_slot_after(previous))
-            .map(|(slot, entry)| (slot, &entry.id))
+        previous: Option<ArenaIndex>,
+    ) -> impl Iterator<Item = (ArenaIndex, &ElementId)> {
+        self.entries_from(self.next_index(previous))
+            .map(|(index, entry)| (index, &entry.id))
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = (&ElementId, &TimedNode)> {
-        self.entries_from_slot(self.head)
+        self.entries_from(self.head)
             .map(|(_, entry)| (&entry.id, &entry.node))
     }
 
-    /// Seek from the nearer visible end, then yield the range in forward order.
+    pub(super) fn live_count(&self) -> usize {
+        self.positions.len()
+    }
+
+    pub(super) fn shared_live_values(&self) -> Vec<QValue> {
+        self.positions.collect_visible(|index| {
+            self.entry(index)
+                .node
+                .shared_value()
+                .expect("indexed live entry")
+        })
+    }
+
     pub(super) fn visible_entries(
         &self,
         pos: usize,
-        live_count: usize,
     ) -> impl Iterator<Item = (&ElementId, &QValue)> {
-        let from_tail = live_count - 1 - pos;
-        let (start, skip) = if pos <= from_tail {
-            (self.head, pos)
-        } else {
-            let start = std::iter::successors(self.tail, |&slot| self.entry_at_slot(slot).prev)
-                .filter(|&slot| self.entry_at_slot(slot).node.v.is_some())
-                .nth(from_tail);
-            (start, 0)
-        };
-        self.entries_from_slot(start)
-            .filter_map(|(_, entry)| Some((&entry.id, entry.node.v.as_ref()?)))
-            .skip(skip)
+        self.positions.visible_from(pos).map(|index| {
+            let entry = self.entry(index);
+            (
+                &entry.id,
+                entry.node.v.as_ref().expect("indexed live entry"),
+            )
+        })
     }
 
     pub(super) fn reserve(&mut self, count: usize) {
         self.mapping.reserve(count);
-        self.slots.reserve(count.saturating_sub(self.free.len()));
+        let additional = count.saturating_sub(self.free.len());
+        self.entries.reserve(additional);
+        self.positions.reserve(additional);
     }
 
     pub(super) fn append(&mut self, id: ElementId, node: TimedNode) {
-        self.insert_after_slot(self.tail, id, node);
+        self.insert_after(self.tail, id, node);
     }
 
-    pub(super) fn insert_after_slot(
+    pub(super) fn insert_after(
         &mut self,
-        prev: Option<SlotId>,
+        prev: Option<ArenaIndex>,
         id: ElementId,
         node: TimedNode,
-    ) -> SlotId {
-        let next = self.next_slot_after(prev);
-        let slot = self.free.pop().unwrap_or_else(|| {
-            self.slots.push(None);
-            SlotId(NonZeroUsize::new(self.slots.len()).unwrap())
+    ) -> ArenaIndex {
+        let next = self.next_index(prev);
+        let index = self.free.pop().unwrap_or_else(|| {
+            let index = ArenaIndex::new(self.entries.len());
+            self.entries.push(None);
+            index
         });
-        let old = self.mapping.insert(id.clone(), slot);
+        self.positions.insert(prev, index, node.v.is_some());
+        let old = self.mapping.insert(id.clone(), index);
         debug_assert!(old.is_none());
         // Snapshot restore can insert an already approved tombstone.
         if let Some(seq) = node.sseq {
-            self.gc.bury(seq, slot);
+            self.gc.bury(seq, index);
         }
-        self.slots[slot.index()] = Some(Entry {
+        self.entries[index.get()] = Some(Entry {
             id,
             node,
             prev,
             next,
         });
         if let Some(left) = prev {
-            self.entry_at_slot_mut(left).next = Some(slot);
+            self.entry_mut(left).next = Some(index);
         } else {
-            self.head = Some(slot);
+            self.head = Some(index);
         }
         if let Some(right) = next {
-            self.entry_at_slot_mut(right).prev = Some(slot);
+            self.entry_mut(right).prev = Some(index);
         } else {
-            self.tail = Some(slot);
+            self.tail = Some(index);
         }
-        slot
+        index
     }
 
     /// Later insertions have already been rolled back, so this batch is contiguous.
@@ -193,44 +199,47 @@ impl ListArena {
 
     pub(super) fn collect_tombstones(&mut self, safe_sseq: u64) -> usize {
         let mut count = 0;
-        while let Some((seq, slots)) = self.gc.sweep(safe_sseq) {
-            for slot in slots {
-                if self.slots[slot.index()]
+        while let Some((seq, indices)) = self.gc.sweep(safe_sseq) {
+            for index in indices {
+                if self.entries[index.get()]
                     .as_ref()
                     .is_some_and(|entry| entry.node.matches_tombstone_sseq(seq))
                 {
                     count += 1;
-                    self.unlink(slot, 1);
+                    self.unlink(index, 1);
                 }
             }
         }
         count
     }
 
-    fn unlink(&mut self, start: SlotId, count: usize) {
-        let prev = self.entry_at_slot(start).prev;
+    fn unlink(&mut self, start: ArenaIndex, count: usize) {
+        let prev = self.entry(start).prev;
         let mut next = Some(start);
         for _ in 0..count {
-            let slot = next.expect("inserted batch remains linked");
-            let entry = self.slots[slot.index()].take().expect("occupied list slot");
+            let index = next.expect("inserted batch remains linked");
+            let entry = self.entries[index.get()]
+                .take()
+                .expect("occupied arena entry");
+            self.positions.remove(index);
             self.mapping.remove(&entry.id);
-            self.free.push(slot);
+            self.free.push(index);
             next = entry.next;
         }
         if let Some(left) = prev {
-            self.entry_at_slot_mut(left).next = next;
+            self.entry_mut(left).next = next;
         } else {
             self.head = next;
         }
         if let Some(right) = next {
-            self.entry_at_slot_mut(right).prev = prev;
+            self.entry_mut(right).prev = prev;
         } else {
             self.tail = prev;
         }
     }
 }
 
-// Slot assignment and free space are local to each replica.
+// Arena indices and free space are local to each replica.
 impl PartialEq for ListArena {
     fn eq(&self, other: &Self) -> bool {
         self.len() == other.len() && self.iter().eq(other.iter())
@@ -240,65 +249,5 @@ impl PartialEq for ListArena {
 impl Eq for ListArena {}
 
 #[cfg(test)]
-impl ListArena {
-    pub(super) fn check_invariants(&self) {
-        self.check_approvals();
-        self.check_links();
-    }
-
-    pub(super) fn candidate_count(&self) -> usize {
-        self.gc.candidates().count()
-    }
-
-    fn check_approvals(&self) {
-        let mut approved = self
-            .gc
-            .candidates()
-            .filter(|(seq, slot)| {
-                self.slots[slot.index()]
-                    .as_ref()
-                    .and_then(|entry| entry.node.sseq)
-                    == Some(*seq)
-            })
-            .map(|(seq, slot)| (seq, slot.index()))
-            .collect::<Vec<_>>();
-        approved.sort_unstable();
-        approved.dedup();
-        let mut expected = Vec::new();
-
-        for (i, entry) in self.slots.iter().enumerate() {
-            if let Some(entry) = entry
-                && let Some(seq) = entry.node.sseq
-            {
-                assert!(entry.node.v.is_none());
-                expected.push((seq, i));
-            }
-        }
-        expected.sort_unstable();
-        assert_eq!(approved, expected);
-    }
-
-    fn check_links(&self) {
-        let mut previous = None;
-        let mut count = 0;
-        for (slot, id) in self.successors_after_slot(None) {
-            assert_eq!(self.slot_for_id(id), Some(slot));
-            assert_eq!(self.entry_at_slot(slot).prev, previous);
-            previous = Some(slot);
-            count += 1;
-            assert!(count <= self.len());
-        }
-        assert_eq!(previous, self.tail);
-        assert_eq!(count, self.len());
-        assert_eq!(self.free.len() + count, self.slots.len());
-        let mut vacant = self.free.iter().map(|s| s.index()).collect::<Vec<_>>();
-        vacant.sort_unstable();
-        assert!(
-            vacant.into_iter().eq(self
-                .slots
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| e.is_none().then_some(i)))
-        );
-    }
-}
+#[path = "tests/list_arena.rs"]
+mod tests;

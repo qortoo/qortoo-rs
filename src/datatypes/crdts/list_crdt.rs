@@ -1,10 +1,8 @@
 use std::collections::HashSet;
 
 use super::{
-    GarbageCollect, LocalOperationOutcome, OperationExecutor,
-    garbage_collector::EditDirection,
-    list_arena::{ListArena, SlotId},
-    timed_node::TimedNode,
+    GarbageCollect, LocalOperationOutcome, OperationExecutor, arena_index::ArenaIndex,
+    garbage_collector::EditDirection, list_arena::ListArena, timed_node::TimedNode,
 };
 use crate::{
     DatatypeError, QValue, SnapshotErrorReason,
@@ -21,18 +19,16 @@ use crate::{
 
 #[derive(Default, PartialEq, Eq, derive_more::Debug, derive_more::Display)]
 #[cfg_attr(test, derive(Clone))]
-#[debug("ListCrdt(live:{}, nodes:{})", live_count, nodes.len())]
-#[display("(live:{}, nodes:{})", live_count, nodes.len())]
+#[debug("ListCrdt(live:{}, nodes:{})", nodes.live_count(), nodes.len())]
+#[display("(live:{}, nodes:{})", nodes.live_count(), nodes.len())]
 pub struct ListCrdt {
     nodes: ListArena,
-    live_count: usize,
     logical_bytes: u64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ListRollbackAction {
     previous_bytes: u64,
-    previous_live_count: usize,
     change: ListChange,
 }
 
@@ -60,18 +56,17 @@ impl ListCrdt {
         id: ElementId,
         node: TimedNode,
     ) -> Result<(), SnapshotErrorReason> {
-        if self.nodes.slot_for_id(&id).is_some() {
+        if self.nodes.index_of(&id).is_some() {
             return Err(SnapshotErrorReason::Invalid);
         }
         self.logical_bytes = Self::bytes_after_entry(self.logical_bytes, node.value_len())
             .ok_or(SnapshotErrorReason::LimitExceeded)?;
-        self.live_count += usize::from(node.v.is_some());
         self.nodes.append(id, node);
         Ok(())
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.live_count
+        self.nodes.live_count()
     }
 
     pub(super) fn logical_state_bytes(&self) -> u64 {
@@ -79,10 +74,7 @@ impl ListCrdt {
     }
 
     pub(crate) fn shared_live_values(&self) -> Vec<QValue> {
-        self.nodes
-            .iter()
-            .filter_map(|(_, node)| node.shared_value())
-            .collect()
+        self.nodes.shared_live_values()
     }
 
     /// Return the ID immediately before visible position `pos`, or None at the head.
@@ -112,7 +104,7 @@ impl ListCrdt {
         if count == 0 || pos >= self.len() || count > self.len() - pos {
             return Err(DatatypeError::InvalidArgument(msg::LIST_RANGE.into()));
         }
-        Ok(self.nodes.visible_entries(pos, self.len()).take(count))
+        Ok(self.nodes.visible_entries(pos).take(count))
     }
 
     /// Resolve the operation's predecessor, then skip concurrent insertions with
@@ -121,22 +113,22 @@ impl ListCrdt {
         &self,
         predecessor_id: Option<&ElementId>,
         ts: &Timestamp,
-    ) -> Result<Option<SlotId>, DatatypeError> {
+    ) -> Result<Option<ArenaIndex>, DatatypeError> {
         let previous = match predecessor_id {
             None => None,
             Some(id) => Some(
                 self.nodes
-                    .slot_for_id(id)
+                    .index_of(id)
                     .filter(|_| id.timestamp().lamport() < ts.lamport())
                     .ok_or_else(|| execution_error(msg::LIST_PREDECESSOR))?,
             ),
         };
         Ok(self
             .nodes
-            .successors_after_slot(previous)
+            .successors_after(previous)
             .take_while(|(_, id)| id.timestamp() > ts)
             .last()
-            .map(|(slot, _)| slot)
+            .map(|(index, _)| index)
             .or(previous))
     }
 
@@ -164,7 +156,7 @@ impl ListCrdt {
         for (index, value) in values.iter().enumerate() {
             if self
                 .nodes
-                .slot_for_id(&ElementId::new(ts, index as u32))
+                .index_of(&ElementId::new(ts, index as u32))
                 .is_some()
             {
                 return Err(execution_error(msg::DUPLICATE_ELEMENT_ID));
@@ -204,9 +196,8 @@ impl ListCrdt {
         for (index, value) in body.values.iter().enumerate() {
             let id = ElementId::new(ts, index as u32);
             let node = TimedNode::live(ts.clone(), value.clone());
-            previous = Some(self.nodes.insert_after_slot(previous, id, node));
+            previous = Some(self.nodes.insert_after(previous, id, node));
         }
-        self.live_count += count;
         self.logical_bytes = bytes;
         Ok(action)
     }
@@ -244,7 +235,6 @@ impl ListCrdt {
         let mut seen = HashSet::new();
         let mut changes = Vec::new();
         let mut bytes = self.logical_bytes;
-        let mut live_count = self.live_count;
         for (id, value) in targets {
             if count > 1 && !seen.insert(id) {
                 return Err(execution_error(msg::DUPLICATE_OPERATION_TARGET));
@@ -263,10 +253,6 @@ impl ListCrdt {
                 .checked_sub(current.value_len() as u64)
                 .and_then(|n| n.checked_add(next.value_len() as u64))
                 .ok_or_else(|| execution_error(msg::STATE_SIZE_OVERFLOW))?;
-            // Only the first deletion of an element reduces the live count.
-            if current.v.is_some() && next.v.is_none() {
-                live_count -= 1;
-            }
             changes.push((id.clone(), next));
         }
         if changes.is_empty() {
@@ -277,7 +263,6 @@ impl ListCrdt {
         }
         let action = self.rollback_action(ListChange::Replace(changes));
         self.logical_bytes = bytes;
-        self.live_count = live_count;
         Ok(Some(action))
     }
 
@@ -313,7 +298,6 @@ impl ListCrdt {
     fn rollback_action(&self, change: ListChange) -> ListRollbackAction {
         ListRollbackAction {
             previous_bytes: self.logical_bytes,
-            previous_live_count: self.live_count,
             change,
         }
     }
@@ -392,7 +376,6 @@ impl OperationExecutor for ListCrdt {
                 }
             }
         }
-        self.live_count = action.previous_live_count;
         self.logical_bytes = action.previous_bytes;
         Ok(())
     }

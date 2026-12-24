@@ -2,19 +2,21 @@
 
 ## Overview
 
-Use the tables for [Counter](#counter), [Variable](#variable), [Map](#map) and [List](#list) to estimate the cost of a local operation. For work that spans multiple changes or values, see [Transactions](#transactions) and [Whole-state operations](#whole-state-operations).
+Use the tables for [Counter](#counter), [Variable](#variable), [Map](#map) and [List](#list) to estimate the cost of a local operation. The List section also covers [applying remote operations](#remote-operations). For work that spans multiple changes or values, see [Transactions](#transactions) and [Whole-state operations](#whole-state-operations).
 
-The API names come from the Rust SDK. The estimates exclude lock waits, tracing, callbacks and [synchronization](connectivity.md#datatype-exchange). For measured latency and throughput across SDKs, see [Performance](performance.md).
+The API names come from the Rust SDK. The estimates exclude lock waits, tracing and callbacks. Local operation costs also exclude [synchronization](connectivity.md#datatype-exchange). For measured latency and throughput across SDKs, see [Performance](performance.md).
 
 ### Notation
 
 **Time** assumes fixed-size keys and values. **Time including data size** shows how the same operation scales as keys and values grow.
 
-| Symbol | Size in bytes |
+| Symbol | Meaning |
 |---|---|
-| `K` | One Map key encoded as UTF-8 |
-| `V_in` | New JSON value supplied by the caller |
-| `V_old` | Stored JSON value being read, replaced or removed |
+| `K` | Size of one UTF-8 Map key in bytes |
+| `V_in` | Size of the incoming JSON value in bytes |
+| `V_old` | Byte length of the stored JSON value being read, replaced or removed |
+| `N` | Number of retained Map or List entries, including deletion markers (*tombstones*) |
+| `L` | Number of live Map or List entries reported by `len()` |
 
 ### Assumptions
 
@@ -27,10 +29,10 @@ All four datatypes report their logical state size in O(1) time with `get_state_
 
 ### Counter
 
-| Operation | Rust API | Time | Time including data size |
-|---|---|---|---|
-| Read | `get_value` | O(1) | O(1) |
-| Increment | `increase`, `increase_by` | O(1) | O(1) |
+| Operation | Rust API | Time |
+|---|---|---|
+| Read | `get_value` | O(1) |
+| Increment | `increase`, `increase_by` | O(1) |
 
 A [Counter](counter.md) stores a fixed-width integer. The size of the increment does not affect the cost.
 
@@ -59,19 +61,51 @@ Replacing or removing an entry returns a shared handle to its previous JSON. A m
 
 ### List
 
-[List](list.md) uses a linked sequence. Let `S` count the nodes visited while locating the position and walking the requested range, including skipped tombstones. The search starts at the nearer visible end. Even a single lookup can visit all retained nodes. Let `B` be the number of elements in the call. ID lookups take expected constant time and insertion costs include amortized growth.
+Local [List](list.md) calls use visible positions. Remote writes carry element IDs. Both cost tables assume fixed-size values. ID lookups take expected O(1) time. Insertion costs include amortized growth.
 
-| Local operation | Time | Time including data size |
+| Symbol | Meaning |
+|---|---|
+| `B` | Number of elements requested or targeted by one operation |
+| `S` | Number of entries covered by a scan, including tombstones |
+
+#### Local operations
+
+The [position index](#visible-position-index) locates the first element in O(log(N + 2)) time. For example, `get_many(10, 5)` requests five visible elements (`B = 5`). If tombstones lie between them, the scan spans more than five entries (`S > 5`).
+
+| Rust API | Time |
+|---|---|
+| `len`, `is_empty` | O(1) |
+| `get`, `update`, `delete` | O(log(N + 2)) |
+| `insert`, `insert_many` | O(B log(N + B + 1)) |
+| `get_many` (partial range), `update_many` | O(log(N + 2) + S + B) |
+| `delete_many` | O(S + B log(N + 2)) |
+| `get_many(0, len)` (full range) | O(N) |
+
+For inserts and updates, add the [JSON preparation cost](#json-conversion-costs) for each incoming value. A local insert locates its predecessor by position. Its timestamp is newer than all observed insertions, so it can link the batch immediately after that predecessor.
+
+#### Remote operations
+
+These bounds cover applying one decoded operation to the List CRDT. They exclude transport, decoding and the rest of the synchronization cycle. ID lookups bypass position search. Structural changes still maintain the index.
+
+| Operation | Time | Work |
 |---|---|---|
-| `len`, `is_empty` | O(1) | O(1) |
-| `get`, `get_many` | O(S + B) | O(S + B) |
-| `delete`, `delete_many` | O(S + B) | O(S + B) |
-| `insert`, `insert_many` | O(S + B) | Add the total incoming JSON size |
-| `update`, `update_many` | O(S + B) | Add the total incoming JSON size |
+| `ListInsert` | O(S + B log(N + B + 1)) | Look up the predecessor, find the insertion point and link the batch |
+| `ListUpdate` | O(B) | Look up each target ID and resolve competing updates |
+| `ListDelete` | O(B log(N + 2)) plus [GC registration](#garbage-collection) | Check each target ID and register any new deletion approvals |
+
+For `ListInsert`, `S` counts the successors examined to order concurrent inserts. Even a single insertion (`B = 1`) can require scanning all `N` entries.
+
+When an update has the same timestamp as the stored value, add the cost of comparing their JSON bytes to distinguish a replay from a conflicting operation.
+
+#### Visible position index
+
+A local [B+ tree](../src/datatypes/crdts/sequence_b_plus_tree.rs) stores arena indices in RGA order. Each leaf marks live entries with a bitmap. Each subtree counts its live entries, so a lookup can skip entire tombstone runs. A full read walks the linked leaves and shares only live values. An empty List returns immediately.
+
+Insertions, visibility changes, rollback and physical removal maintain the tree. Replacing a live value leaves it unchanged. A table maps each arena index to its leaf so remote edits can locate tombstones directly. The tree and table use space proportional to the peak number of retained entries. They contain no JSON values, are rebuilt during snapshot restoration and do not contribute to `get_state_bytes()`.
 
 ### JSON conversion costs
 
-The tables above include JSON preparation for typed inputs and `QJson`. Passing an existing [QValue](q-value.md#write-inputs) takes O(1) per value for input preparation because the write reuses the validated buffer. Key processing, list traversal and transaction costs still apply.
+Preparing typed inputs or `QJson` takes O(V_in) per value under the JSON conversion assumption. Passing an existing [QValue](q-value.md#write-inputs) takes O(1) per value for input preparation because the write reuses the validated buffer. Key processing, list traversal and transaction costs still apply.
 
 Reads and writes return shared [QValue handles](q-value.md#read-results). Sharing a handle or borrowing its bytes or text takes O(1). Calling `to_value()` or `deserialize::<T>()` adds O(V_old) per decoded value under the JSON conversion assumption. Retaining a handle keeps its buffer alive.
 
@@ -85,7 +119,7 @@ For a [transaction](transaction-and-rollback.md) with `t` recorded writes, start
 | Commit | O(t) | Measure the transaction and record deletion positions for acknowledgement |
 | Rollback | O(t) for fixed-size keys | Undo recorded writes in reverse order |
 
-For List, add the total number of elements edited across the recorded writes to the commit and rollback bounds. One batch counts as one write but can contain many elements.
+For List, add O(B) per batch of B elements at commit. Rolling back a batch costs O(B) for value replacements and O(B log(N + 2)) for insertions or deletions, with N measured before undoing the batch.
 
 For Map rollback, add the cost of processing the keys of the reverted writes, proportional to their total byte length. Restoring previous values requires no JSON decoding.
 
@@ -95,15 +129,7 @@ A transaction can retain previous values until it commits or rolls back. Replaci
 
 ## Whole-state operations
 
-Map and List exports and snapshots depend on how many entries remain after deletion. Map garbage collection also depends on table capacity.
-
-| Symbol | Map or List size |
-|---|---|
-| `L` | Live entries reported by `len()` |
-| `N` | All retained entries, including deletion markers (*tombstones*) |
-| `C` | Allocated Map table capacity |
-
-After many deletions, both `N` and `C` can be much larger than `L`.
+Map and List exports and snapshots depend on the [number of retained and live entries](#notation). Let `C` be the allocated Map table capacity. After many deletions, both `N` and `C` can be much larger than `L`.
 
 ### JSON export
 
@@ -113,7 +139,7 @@ After many deletions, both `N` and `C` can be much larger than `L`.
 |---|---|---|
 | Counter | O(1) | Fixed-width integer |
 | Variable | O(1) | O(V_old) to decode the value |
-| List | O(N) | Walk the linked sequence and decode all visible JSON values |
+| List | O(N) | Decode all visible JSON values in order |
 | Map | O(C + L log(L + 1)) | Copy and compare live keys and decode all live values |
 
 Map export scans the allocated capacity and builds an ordered JSON object by default. Long shared key prefixes can make comparisons more expensive. Use `get` to read just one entry.
@@ -127,9 +153,9 @@ Map and List group candidates by approved deletion sequence in a B-tree. With `G
 | Datatype | Expected work per candidate | Stored reference |
 |---|---|---|
 | Map | O(1) for fixed-size keys, plus hashing and comparing variable-length keys | Shared key |
-| List | O(1) to check the slot and unlink an eligible node, including ID removal | Slot number |
+| List | O(1) to check the arena entry and O(log(N + 2)) to remove an eligible node from the List and position index | Arena index |
 
-A later edit can leave a stale candidate until its group reaches the safe boundary. Memory therefore grows with registrations awaiting collection, including superseded approvals. A rejected batch removes its own registrations during rollback. Restoring a snapshot registers each retained approved deletion once. Each reclaimed List tombstone releases 62 logical bytes and leaves a slot available for reuse.
+A later edit can leave a stale candidate until its group reaches the safe boundary. Memory therefore grows with registrations awaiting collection, including superseded approvals. A rejected batch removes its own registrations during rollback. Restoring a snapshot registers each retained approved deletion once. Each reclaimed List tombstone releases 62 logical bytes and frees its arena index for reuse.
 
 ### Snapshots
 

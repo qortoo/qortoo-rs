@@ -198,7 +198,7 @@ Live rows require valid JSON and no deletion sequence. A local tombstone may lac
 
 The subscription clock bounds every timestamp. The clock and server sequence must either both be positive or both be zero. A zero head requires an empty List.
 
-The receiver rebuilds links, the ID index, live count and logical byte count from the rows. Arena slots and free space stay local. Retaining deleted predecessors lets subsequent inserts resolve the same IDs as history replay. The receiver takes its clock from the snapshot transaction even if no elements remain.
+The receiver rebuilds links, the ID index, live count and logical byte count from the rows. Arena indices and free space stay local. Retaining deleted predecessors lets subsequent inserts resolve the same IDs as history replay. The receiver takes its clock from the snapshot transaction even if no elements remain.
 
 ## Receiver validation and state replacement
 

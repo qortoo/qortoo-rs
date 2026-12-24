@@ -158,9 +158,11 @@ impl Datatype for TransactionalDatatype {
             Crdt::List(list) => {
                 let values = list.shared_live_values();
                 drop(crdt);
-                values.iter().map(crate::QValue::to_value)
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(Value::Array)
+                let mut array = Vec::with_capacity(values.len());
+                for value in &values {
+                    array.push(value.to_value()?);
+                }
+                Ok(Value::Array(array))
             }
             Crdt::Map(map) => {
                 let entries = map.shared_live_entries();

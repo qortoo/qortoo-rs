@@ -144,7 +144,7 @@ impl QValue {
     ///
     /// Returns [`DatatypeError::ValueConversion`] if the JSON cannot decode as `T`.
     pub fn deserialize<T: DeserializeOwned>(&self) -> Result<T, DatatypeError> {
-        serde_json::from_slice(self.as_bytes())
+        serde_json::from_str(self.as_str())
             .map_err(|error| value_conversion_error(msg::DECODE, error))
     }
 

@@ -500,7 +500,7 @@ fn can_resolve_forward_ranges_from_the_tail_across_tombstones() {
 }
 
 #[test]
-fn can_roll_back_batches_after_reusing_slots_at_both_ends() {
+fn can_roll_back_batches_after_reusing_arena_indices_at_both_ends() {
     let mut list = ListCrdt::default();
     let base_ts = timestamp(1, 1);
     apply(&mut list, &base_ts, None, &["1", "4"]).unwrap();
@@ -532,7 +532,7 @@ fn can_roll_back_batches_after_reusing_slots_at_both_ends() {
 }
 
 #[test]
-fn can_reuse_a_rolled_back_slot_without_reviving_its_id() {
+fn can_reuse_an_arena_index_after_rollback_without_reviving_its_id() {
     let mut list = ListCrdt::default();
     let initial_ts = timestamp(1, 1);
     apply(&mut list, &initial_ts, None, &["1", "4"]).unwrap();
@@ -540,14 +540,14 @@ fn can_reuse_a_rolled_back_slot_without_reviving_its_id() {
     let temporary_ts = timestamp(1, 2);
     let action = apply(&mut list, &temporary_ts, Some(first_id.clone()), &["0"]).unwrap();
     let old_id = ElementId::new(&temporary_ts, 0);
-    let slot = list.nodes.slot_for_id(&old_id).unwrap();
+    let index = list.nodes.index_of(&old_id).unwrap();
     list.apply_rollback(action).unwrap();
     check(&list, &["1", "4"]);
     let replacement_ts = timestamp(1, 3);
     let new_action = apply(&mut list, &replacement_ts, Some(first_id), &["2", "3"]).unwrap();
     assert_eq!(
-        list.nodes.slot_for_id(&ElementId::new(&replacement_ts, 0)),
-        Some(slot)
+        list.nodes.index_of(&ElementId::new(&replacement_ts, 0)),
+        Some(index)
     );
     assert!(list.nodes.node_by_id(&old_id).is_none());
     check(&list, &["1", "2", "3", "4"]);
@@ -789,7 +789,7 @@ fn can_continue_the_writer_clock_after_an_empty_list_snapshot() {
 }
 
 #[test]
-fn can_collect_only_approved_list_ids_and_reuse_their_slots() {
+fn can_collect_only_approved_list_ids_and_reuse_their_arena_indices() {
     let mut list = ListCrdt::default();
     let ts = timestamp(1, 1);
     apply(&mut list, &ts, None, &["1", "2", "3", "4", "5"]).unwrap();
@@ -831,7 +831,57 @@ fn can_collect_only_approved_list_ids_and_reuse_their_slots() {
 }
 
 #[test]
-fn can_rewind_approvals_then_collect_only_the_latest_eligible_slots() {
+fn can_keep_visible_positions_across_edits_rollback_and_arena_index_reuse() {
+    let mut list = ListCrdt::default();
+    let created = timestamp(1, 1);
+    apply(&mut list, &created, None, &["1", "2", "3"]).unwrap();
+    let id = |i| ElementId::new(&created, i);
+    let verify = |list: &ListCrdt, expected: &[&str]| {
+        let values = list.shared_live_values();
+        assert!(
+            values
+                .iter()
+                .map(QValue::as_str)
+                .eq(expected.iter().copied())
+        );
+        list.nodes.check_invariants();
+        for (pos, value) in values.iter().enumerate() {
+            let (_, actual) = list.visible_entries(pos, 1).unwrap().next().unwrap();
+            assert_eq!(actual, value);
+        }
+    };
+    verify(&list, &["1", "2", "3"]);
+    execute(
+        &mut list,
+        &timestamp(2, 2),
+        update(&[(id(1), "4")]),
+        Some(2),
+    )
+    .unwrap();
+    verify(&list, &["1", "4", "3"]);
+
+    let delete = Operation::new_list_delete(vec![id(1)]);
+    let undo = execute(&mut list, &timestamp(2, 3), delete.clone(), Some(3))
+        .unwrap()
+        .unwrap();
+    verify(&list, &["1", "3"]);
+    let inserted = apply(&mut list, &timestamp(3, 4), Some(id(1)), &["5", "6"]).unwrap();
+    verify(&list, &["1", "5", "6", "3"]);
+    list.apply_rollback(inserted).unwrap();
+    verify(&list, &["1", "3"]);
+    list.apply_rollback(undo).unwrap();
+    verify(&list, &["1", "4", "3"]);
+
+    execute(&mut list, &timestamp(2, 5), delete, Some(5)).unwrap();
+    verify(&list, &["1", "3"]);
+    list.collect_tombstones(5);
+    verify(&list, &["1", "3"]);
+    apply(&mut list, &timestamp(1, 6), None, &["7"]).unwrap();
+    verify(&list, &["7", "1", "3"]);
+}
+
+#[test]
+fn can_rewind_approvals_then_collect_only_the_latest_eligible_entries() {
     let mut list = ListCrdt::default();
     let created = timestamp(1, 1);
     apply(&mut list, &created, None, &["1", "2", "3", "4"]).unwrap();
@@ -845,7 +895,7 @@ fn can_rewind_approvals_then_collect_only_the_latest_eligible_slots() {
 
     delete(&mut list, 2, &[0]);
     delete(&mut list, 4, &[0]);
-    // The stale candidate must not reclaim the slot protected by the later deletion.
+    // The stale candidate must not reclaim the entry protected by the later deletion.
     list.collect_tombstones(2);
     assert_eq!(list.nodes.len(), 4);
     let batch = delete(&mut list, 6, &[1, 0, 2]);
@@ -855,15 +905,12 @@ fn can_rewind_approvals_then_collect_only_the_latest_eligible_slots() {
     list.apply_rollback(batch).unwrap();
     check(&list, &["2", "3", "4"]);
 
-    let slot = list.nodes.slot_for_id(&id(0)).unwrap();
+    let index = list.nodes.index_of(&id(0)).unwrap();
     list.collect_tombstones(4);
     assert!(list.nodes.node_by_id(&id(0)).is_none());
     let next = timestamp(1, 8);
     apply(&mut list, &next, None, &["5"]).unwrap();
-    assert_eq!(
-        list.nodes.slot_for_id(&ElementId::new(&next, 0)),
-        Some(slot)
-    );
+    assert_eq!(list.nodes.index_of(&ElementId::new(&next, 0)), Some(index));
     delete(&mut list, 9, &[1, 3]);
     list.collect_tombstones(9);
     check(&list, &["5", "3"]);
