@@ -2,10 +2,7 @@
 
 ## Overview
 
-Qortoo-rs always emits `tracing` spans/events and records metrics through the `metrics`
-facade. Applications can install their own subscriber, recorder, and exporters, or enable
-one of the managed observability features and ask Qortoo to install the corresponding
-process-global pipeline. Creating a `Client` never installs one implicitly.
+Qortoo-rs always emits `tracing` spans/events and records metrics through the `metrics` facade. Applications can install their own subscriber, recorder, and exporters, or enable one of the managed observability features and ask Qortoo to install the corresponding process-global pipeline. Creating a `Client` never installs one implicitly.
 
 | Surface | Mechanism | Code |
 |---------|-----------|------|
@@ -23,17 +20,11 @@ process-global pipeline. Creating a `Client` never installs one implicitly.
 | `observability-metrics` | Installs an optional metrics recorder and Prometheus HTTP exporter |
 | `observability` | Umbrella enabling both managed exporter features |
 
-`observability-trace` includes `observability-log` because its managed tracing subscriber
-also handles stdout logs. In Rust unit tests, enabling `observability-trace` installs that
-log and trace pipeline automatically. `observability-metrics` does not compile tracing
-subscriber or OpenTelemetry dependencies. Choose the narrow feature when only one exporter
-is needed; `qortoo-ffi` enables the umbrella because foreign bindings can expose both
-exporter options.
+`observability-trace` includes `observability-log` because its managed tracing subscriber also handles stdout logs. In Rust unit tests, enabling `observability-trace` installs that log and trace pipeline automatically. `observability-metrics` does not compile tracing subscriber or OpenTelemetry dependencies. Choose the narrow feature when only one exporter is needed; `qortoo-ffi` enables the umbrella because foreign bindings can expose both exporter options.
 
 ## Managed Setup
 
-Applications use the crate-root API; `prometheus.rs` is not a separate public entry point.
-The following combined setup requires the `observability` umbrella:
+Applications use the crate-root API; `prometheus.rs` is not a separate public entry point. The following combined setup requires the `observability` umbrella:
 
 ```rust
 use std::time::Duration;
@@ -99,9 +90,7 @@ init_observability
        -> retain the runtime and tracer provider until shutdown
 ```
 
-`prometheus::install` is internal. With `observability-metrics`, provide only `metrics`
-in `ObservabilitySettings`; trace and stdout-log fields are not part of that feature's
-settings surface.
+`prometheus::install` is internal. With `observability-metrics`, provide only `metrics` in `ObservabilitySettings`; trace and stdout-log fields are not part of that feature's settings surface.
 
 ### Lifecycle and Shutdown
 
@@ -114,18 +103,13 @@ settings surface.
 | Initialization after shutdown | `ObservabilityError::ShutDown` |
 | Initialization after an irreversible partial installation | `ObservabilityError::PartiallyInitialized` |
 
-Shutdown flushes and stops the tracer provider and terminates the dedicated runtime, which
-stops the Prometheus HTTP exporter. Rust does not provide a way to remove a process-global
-`tracing` subscriber or `metrics` recorder, so shutdown is not a complete uninstall:
+Shutdown flushes and stops the tracer provider and terminates the dedicated runtime, which stops the Prometheus HTTP exporter. Rust does not provide a way to remove a process-global `tracing` subscriber or `metrics` recorder, so shutdown is not a complete uninstall:
 
 - a stdout subscriber remains registered;
 - the metrics recorder remains registered, although its HTTP exporter is no longer running;
 - initialization is terminal after shutdown.
 
-If subscriber installation succeeds and a later metrics installation fails, the subscriber
-cannot be rolled back. Qortoo releases the exporter resources it still owns, marks the
-lifecycle as failed, returns the original installation error, and rejects later initialization
-with `PartiallyInitialized`.
+If subscriber installation succeeds and a later metrics installation fails, the subscriber cannot be rolled back. Qortoo releases the exporter resources it still owns, marks the lifecycle as failed, returns the original installation error, and rejects later initialization with `PartiallyInitialized`.
 
 The local stack in `qortoo-rs-docker/docker-compose.yml` starts Grafana, Prometheus, Tempo, Loki, and Pyroscope:
 
@@ -148,9 +132,7 @@ cargo run --example profile
 
 ## Trace
 
-Qortoo always emits `tracing` spans/events at instrumentation points. The trace example
-uses `init_observability` to install the subscriber and OpenTelemetry exporter selected by
-the application. Enable `observability-trace` for this managed exporter.
+Qortoo always emits `tracing` spans/events at instrumentation points. The trace example uses `init_observability` to install the subscriber and OpenTelemetry exporter selected by the application. Enable `observability-trace` for this managed exporter.
 
 `examples/observability/trace.rs` configures:
 
@@ -206,10 +188,7 @@ Datatype spans use these fields:
 
 ## Log
 
-The `observability-log` feature exposes `QortooLogLayer`, Qortoo's compact stdout formatter for
-`tracing_subscriber`. `observability-trace` includes `observability-log` and uses
-`QortooLogLayer` for `LogFormat::Text`; the metrics-only feature does not install a
-tracing subscriber.
+The `observability-log` feature exposes `QortooLogLayer`, Qortoo's compact stdout formatter for `tracing_subscriber`. `observability-trace` includes `observability-log` and uses `QortooLogLayer` for `LogFormat::Text`; the metrics-only feature does not install a tracing subscriber.
 
 ```toml
 qortoo = { version = "...", features = ["observability-log"] }
@@ -221,8 +200,7 @@ Create the layer directly — the only field is an optional level filter:
 let fmt = qortoo::QortooLogLayer { level_filter: None };
 ```
 
-The layer emits ANSI level colors only when stdout is connected to a terminal. Redirected
-output and logs collected through a pipe therefore contain plain `[T]`–`[E]` level markers.
+The layer emits ANSI level colors only when stdout is connected to a terminal. Redirected output and logs collected through a pipe therefore contain plain `[T]`–`[E]` level markers.
 
 Run with the Qortoo formatter and Loki shipping:
 
@@ -253,12 +231,7 @@ duid
 
 ### Test Logs and Traces
 
-Plain `cargo test` installs no tracing subscriber, so test logs and traces remain off.
-Enable `observability-trace` to install the test subscriber once per test process via
-`#[ctor]`. The test setup reuses the same subscriber builder and installer as the production
-observability path: `QortooLogLayer` writes to stdout and spans are exported over OTLP using
-the agent string (for example, `qortoo-0.1.0-<git hash>`) as the Tempo service name.
-`RUST_LOG` controls filtering and defaults to `qortoo=debug` when unset:
+Plain `cargo test` installs no tracing subscriber, so test logs and traces remain off. Enable `observability-trace` to install the test subscriber once per test process via `#[ctor]`. The test setup reuses the same subscriber builder and installer as the production observability path: `QortooLogLayer` writes to stdout and spans are exported over OTLP using the agent string (for example, `qortoo-0.1.0-<git hash>`) as the Tempo service name. `RUST_LOG` controls filtering and defaults to `qortoo=debug` when unset:
 
 ```shell
 cargo test --features observability-trace
@@ -271,17 +244,13 @@ make obs-up
 RUST_LOG=debug cargo test --all-features
 ```
 
-The test helper does not install a test-only Loki layer. Remote log export remains owned
-by the application subscriber, as in the log example above; the SDK-provided test setup
-only covers stdout logs and OTLP traces.
+The test helper does not install a test-only Loki layer. Remote log export remains owned by the application subscriber, as in the log example above; the SDK-provided test setup only covers stdout logs and OTLP traces.
 
 ---
 
 ## Metrics
 
-Qortoo emits metrics through the `metrics` crate. The application can install its own
-global recorder or provide `MetricsSettings` to `init_observability` for the bundled
-Prometheus endpoint by enabling `observability-metrics`.
+Qortoo emits metrics through the `metrics` crate. The application can install its own global recorder or provide `MetricsSettings` to `init_observability` for the bundled Prometheus endpoint by enabling `observability-metrics`.
 
 ```
 Qortoo-rs
@@ -312,16 +281,11 @@ Histogram for end-to-end `push_pull()` latency in seconds.
 | `type` | CRDT type |
 | `result` | `success` or `failure` |
 
-Prometheus exports this metric as a histogram with bucket upper bounds from 5 µs through
-10 s, so its `_bucket` series can be aggregated with `histogram_quantile()` and rendered
-as a Grafana heatmap.
+Prometheus exports this metric as a histogram with bucket upper bounds from 5 µs through 10 s, so its `_bucket` series can be aggregated with `histogram_quantile()` and rendered as a Grafana heatmap.
 
 #### `qortoo_transactions_total`
 
-Counter incremented by the number of regular transactions sent to or received from the
-connectivity layer during push/pull sync. Push transactions are counted when the request
-is attempted, including attempts that later fail. Pull transactions are counted after a
-response is received, even if applying it later fails. Snapshot transactions are not included.
+Counter incremented by the number of regular transactions sent to or received from the connectivity layer during push/pull sync. Push transactions are counted when the request is attempted, including attempts that later fail. Pull transactions are counted after a response is received, even if applying it later fails. Snapshot transactions are not included.
 
 | Label | Values |
 |-------|--------|
@@ -340,8 +304,7 @@ Counter incremented when a recoverable connectivity failure puts the event loop 
 
 ### Running Locally
 
-`examples/observability/metrics.rs` enables `MetricsSettings`; the internal
-`prometheus.rs` installer exposes:
+`examples/observability/metrics.rs` enables `MetricsSettings`; the internal `prometheus.rs` installer exposes:
 
 ```text
 http://localhost:9000/metrics

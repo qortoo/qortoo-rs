@@ -1,12 +1,6 @@
 # C ABI and Native SDK
 
-`qortoo-ffi` is the one stable boundary between the Rust core and every language binding.
-This repository owns the C functions, the generated header, the error and callback contracts
-that cross the boundary, and the artifacts a binding links against. A language binding's own
-API, its idioms, and its user guides belong to that binding's own repository — for Go, that is
-[`qortoo-go`](https://github.com/qortoo/qortoo-go). This document defines the contract from the Rust side; where a rule only makes
-sense next to how a real binding honors it, this document cites `qortoo-go` as the concrete
-example, without owning anything defined there.
+`qortoo-ffi` is the one stable boundary between the Rust core and every language binding. This repository owns the C functions, the generated header, the error and callback contracts that cross the boundary, and the artifacts a binding links against. A language binding's own API, its idioms, and its user guides belong to that binding's own repository — for Go, that is [`qortoo-go`](https://github.com/qortoo/qortoo-go). This document defines the contract from the Rust side; where a rule only makes sense next to how a real binding honors it, this document cites `qortoo-go` as the concrete example, without owning anything defined there.
 
 ## Model
 
@@ -29,81 +23,27 @@ flowchart LR
 
 ## Rules and Guarantees
 
-ABI 1.1 exposes `qortoo_client_build` and `qortoo_client_open` for separate
-construction and registration. Opening can be retried on the same handle after a
-backend error. The existing `qortoo_client_new` entry point builds and opens in one call.
+ABI 1.1 exposes `qortoo_client_build` and `qortoo_client_open` for separate construction and registration. Opening can be retried on the same handle after a backend error. The existing `qortoo_client_new` entry point builds and opens in one call.
 
-**The surface splits on whether an operation's signature names a datatype kind.** An operation
-that does not — synchronization, metadata, handler registration — is exported exactly once as
-`qortoo_datatype_*`, reached from any concrete handle through `qortoo_<kind>_as_datatype`. An
-operation that must name a kind — construction (which returns a concrete pointer), a
-transaction (which hands a concrete handle to a foreign callback), or a kind-specific value
-operation — keeps its own `qortoo_<kind>_*` symbol. Adding a datatype kind adds its
-construction, its transaction entry points, its release function, its `as_datatype` projection,
-and its own value operations; it adds no second copy of synchronization, metadata, or handler
-registration.
+**The surface splits on whether an operation's signature names a datatype kind.** An operation that does not — synchronization, metadata, handler registration — is exported exactly once as `qortoo_datatype_*`, reached from any concrete handle through `qortoo_<kind>_as_datatype`. An operation that must name a kind — construction (which returns a concrete pointer), a transaction (which hands a concrete handle to a foreign callback), or a kind-specific value operation — keeps its own `qortoo_<kind>_*` symbol. Adding a datatype kind adds its construction, its transaction entry points, its release function, its `as_datatype` projection, and its own value operations; it adds no second copy of synchronization, metadata, or handler registration.
 
-**A shared handle is a borrow, not a second allocation.** The pointer `qortoo_<kind>_as_datatype`
-returns names a field of the concrete handle. It is valid for exactly as long as that handle,
-it is never released on its own, and releasing the concrete handle invalidates it.
+**A shared handle is a borrow, not a second allocation.** The pointer `qortoo_<kind>_as_datatype` returns names a field of the concrete handle. It is valid for exactly as long as that handle, it is never released on its own, and releasing the concrete handle invalidates it.
 
-**Construction and its generic operations share one generic implementation; kind-specific
-operations do not.** Construction, release, the shared-handle projection, and running a
-transaction are identical in shape across every datatype kind, so each kind implements one
-small trait and gets those four for free from one generic body. A kind-specific value
-operation — incrementing a counter, setting a variable — has no such shared shape to fall back
-to, because no two datatype kinds have the same operations; each implements its own body
-directly against the Rust core's own API.
+**Construction and its generic operations share one generic implementation; kind-specific operations do not.** Construction, release, the shared-handle projection, and running a transaction are identical in shape across every datatype kind, so each kind implements one small trait and gets those four for free from one generic body. A kind-specific value operation — incrementing a counter, setting a variable — has no such shared shape to fall back to, because no two datatype kinds have the same operations; each implements its own body directly against the Rust core's own API.
 
-**Handle mismatch is rejected at runtime, not only by the type system.** The concrete handle
-types are distinct in the generated header, so passing a `QortooVariable*` where a
-`QortooCounter*` is expected is already a compile error for a caller in a typed language. Rust
-rechecks it anyway at the boundary and rejects a mismatched handle rather than
-misinterpreting it, because a caller in an untyped or unsafely-cast context can still construct
-the mismatch the header alone cannot prevent.
+**Handle mismatch is rejected at runtime, not only by the type system.** The concrete handle types are distinct in the generated header, so passing a `QortooVariable*` where a `QortooCounter*` is expected is already a compile error for a caller in a typed language. Rust rechecks it anyway at the boundary and rejects a mismatched handle rather than misinterpreting it, because a caller in an untyped or unsafely-cast context can still construct the mismatch the header alone cannot prevent.
 
-**Only a subset of entry points can panic without a caller ever finding out.** Every entry point
-that carries an `err_out` parameter is wrapped so a Rust panic cannot unwind into foreign
-code — it is caught, reported through `err_out` as an internal error, and execution returns a
-documented default. A small set of entry points has no `err_out` parameter at all: the plain
-`qortoo_datatype_get_*` accessors, a kind's own cheap value getter, releasing a handle, and the
-shared-handle projection. These read state behind a lock that does not poison on a panicked
-holder and otherwise touch nothing that can fail, so they are not wrapped — there is no error
-channel in their signature to report a caught panic through in the first place, and a null
-input already has a documented sentinel return (0, -1, a null pointer, or false) rather than an
-error. This is a real edge, not just an unlisted default: if one of these ever did panic, the
-process aborts rather than reporting a code, because a plain `extern "C"` function is not
-declared to unwind.
+**Only a subset of entry points can panic without a caller ever finding out.** Every entry point that carries an `err_out` parameter is wrapped so a Rust panic cannot unwind into foreign code — it is caught, reported through `err_out` as an internal error, and execution returns a documented default. A small set of entry points has no `err_out` parameter at all: the plain `qortoo_datatype_get_*` accessors, a kind's own cheap value getter, releasing a handle, and the shared-handle projection. These read state behind a lock that does not poison on a panicked holder and otherwise touch nothing that can fail, so they are not wrapped — there is no error channel in their signature to report a caught panic through in the first place, and a null input already has a documented sentinel return (0, -1, a null pointer, or false) rather than an error. This is a real edge, not just an unlisted default: if one of these ever did panic, the process aborts rather than reporting a code, because a plain `extern "C"` function is not declared to unwind.
 
-**Ownership crosses the boundary in one direction at a time.** A pointer a constructor returns
-is Rust-owned and must be released with its matching `*_free`, exactly once; using it
-afterward is undefined behavior. A string a caller passes in is borrowed for the call only. A
-string or byte buffer the library returns is transferred to the caller and must be released
-with the matching free function. `QortooError.msg` follows the same rule as any other returned
-string.
+**Ownership crosses the boundary in one direction at a time.** A pointer a constructor returns is Rust-owned and must be released with its matching `*_free`, exactly once; using it afterward is undefined behavior. A string a caller passes in is borrowed for the call only. A string or byte buffer the library returns is transferred to the caller and must be released with the matching free function. `QortooError.msg` follows the same rule as any other returned string.
 
-**A raw value buffer is validated once, then kept verbatim to the language boundary and back.**
-`Variable`'s raw entry points accept and return a JSON value as an owned byte buffer rather
-than a parsed structure. Input must be exactly one UTF-8 JSON value or the call fails with the
-same conversion error the core reports for any other malformed value, leaving the variable and
-the output buffer untouched. What passes validation is never reparsed or reserialized on
-either side of the boundary, so property order, number formatting, and string escapes survive a
-round trip exactly. Nothing about this representation is specific to Rust or to any one
-binding's own serialization format — the same bytes must be readable by whichever encoder or
-decoder a binding's own language provides. See [QValue](q-value.md) for the value
-contract this buffer carries.
+**A raw value buffer is validated once, then kept verbatim to the language boundary and back.** `Variable`'s raw entry points accept and return a JSON value as an owned byte buffer rather than a parsed structure. Input must be exactly one UTF-8 JSON value or the call fails with the same conversion error the core reports for any other malformed value, leaving the variable and the output buffer untouched. What passes validation is never reparsed or reserialized on either side of the boundary, so property order, number formatting, and string escapes survive a round trip exactly.
 
-ABI 1.2 exposes Map creation, subscription, length, raw JSON entry operations,
-and transactions. Entry keys cross as a UTF-8 byte pointer and length, including
-empty keys and embedded NUL bytes. On success a missing entry leaves the output
-at `{NULL, 0}`. A stored JSON null returns an owned buffer containing `null`.
-Every returned buffer is released with `qortoo_owned_bytes_free`.
+Nothing about this representation is specific to Rust or to any one binding's own serialization format — the same bytes must be readable by whichever encoder or decoder a binding's own language provides. See [QValue](q-value.md) for the value contract this buffer carries.
 
-ABI 1.3 adds `qortoo_datatype_to_json` on the shared handle. It serializes the current
-local value as UTF-8 JSON without synchronizing. Counter returns a signed integer,
-Variable its JSON value, Map an object containing live entries, and List an array of live elements. Stored JSON nulls are included.
-The output is caller-owned, and JSON formatting and object key order may vary. On error,
-the output is `{NULL, 0}` and `err_out` carries the error code.
+ABI 1.2 exposes Map creation, subscription, length, raw JSON entry operations, and transactions. Entry keys cross as a UTF-8 byte pointer and length, including empty keys and embedded NUL bytes. On success a missing entry leaves the output at `{NULL, 0}`. A stored JSON null returns an owned buffer containing `null`. Every returned buffer is released with `qortoo_owned_bytes_free`.
+
+ABI 1.3 adds `qortoo_datatype_to_json` on the shared handle. It serializes the current local value as UTF-8 JSON without synchronizing. Counter returns a signed integer, Variable its JSON value, Map an object containing live entries, and List an array of live elements. Stored JSON nulls are included. The output is caller-owned, and JSON formatting and object key order may vary. On error, the output is `{NULL, 0}` and `err_out` carries the error code.
 
 ABI 1.4 exports `qortoo_datatype_destroy` on the shared handle to schedule deletion of the entire datatype. In manual mode, call `qortoo_datatype_sync` on the same handle to confirm deletion. After a transient failure, retry synchronization while the handle remains `Destroying` (5). The caller still releases the concrete handle with its usual free function.
 
@@ -115,119 +55,49 @@ Batch inserts and updates borrow concatenated JSON bytes and an array of `count`
 
 Reads return the selected values. Updates and deletions return the previous values. Release a single `QortooOwnedBytes` with `qortoo_owned_bytes_free`. A `QortooOwnedBatch` contains the original JSON in `bytes` and the corresponding `count` byte lengths in `lengths`. Release the entire batch exactly once with `qortoo_owned_batch_free`. Its fields share that lifetime. Output pointers are required and the library zeroes the output on failure.
 
-**Foreign userdata is released exactly once, on every path, including failure.** A handler or
-transaction registration carries userdata as a plain integer the binding chose, never a pointer
-Rust owns, together with a drop callback the binding supplies. Rust calls that drop callback
-exactly once when the registration that owns the userdata is dropped — and constructs the
-context that owns it before any validation that could fail, so a registration that never
-succeeds still releases the userdata rather than leaking it.
+**Foreign userdata is released exactly once, on every path, including failure.** A handler or transaction registration carries userdata as a plain integer the binding chose, never a pointer Rust owns, together with a drop callback the binding supplies. Rust calls that drop callback exactly once when the registration that owns the userdata is dropped — and constructs the context that owns it before any validation that could fail, so a registration that never succeeds still releases the userdata rather than leaking it.
 
-**A handler callback and a transaction callback run under different obligations.** A handler
-callback can be invoked from any of the datatype's own worker threads at any later time, so it
-must be safe to call from another thread and should return quickly. A transaction callback runs
-synchronously, inline, on the thread that opened the transaction, and receives a handle that
-is only valid for the callback's duration — it must not be retained or released past it.
+**A handler callback and a transaction callback run under different obligations.** A handler callback can be invoked from any of the datatype's own worker threads at any later time, so it must be safe to call from another thread and should return quickly. A transaction callback runs synchronously, inline, on the thread that opened the transaction, and receives a handle that is only valid for the callback's duration — it must not be retained or released past it.
 
-**A numeric error code is the entire error contract; bindings are expected to keep it that
-way.** `QortooError.code` is the same discriminant the core error taxonomy already assigns —
-see [`docs/error-handling.md`](error-handling.md) — plus a boundary-only range for a rejected
-argument and a contained panic, and a separate range reserved for observability setup. A
-binding should carry the code and message through rather than re-deriving its own parallel
-enum from them, both because the taxonomy already has stable numbers and because a caller
-comparing codes should be comparing the same numbers on every binding.
+**A numeric error code is the entire error contract; bindings are expected to keep it that way.** `QortooError.code` is the same discriminant the core error taxonomy already assigns — see [`docs/error-handling.md`](error-handling.md) — plus a boundary-only range for a rejected argument and a contained panic, and a separate range reserved for observability setup. A binding should carry the code and message through rather than re-deriving its own parallel enum from them, both because the taxonomy already has stable numbers and because a caller comparing codes should be comparing the same numbers on every binding.
 
-Error messages render the same code as `[E<number>]`, for example `[E100]`. `E` means
-error; `W` is reserved for warnings and currently has no assigned API or codes. This display
-format does not change the numeric contract. Treat message text as diagnostic information,
-and use `QortooError.code` for decisions.
+Error messages render the same code as `[E<number>]`, for example `[E100]`. `E` means error; `W` is reserved for warnings and currently has no assigned API or codes. This display format does not change the numeric contract. Treat message text as diagnostic information, and use `QortooError.code` for decisions.
 
-Product-authored message wording comes from `src/errors/messages.rs`, shared with the core
-through a private source inclusion in `qortoo-ffi/src/lib.rs`. Keep that relative path intact
-when moving either crate. The FFI build script also watches the shared file for changes.
+Product-authored message wording comes from `src/errors/messages.rs`, shared with the core through a private source inclusion in `qortoo-ffi/src/lib.rs`. Keep that relative path intact when moving either crate. The FFI build script also watches the shared file for changes.
 
 **Bindings check the ABI major version before any other call.** A binding must refuse to proceed if the linked library reports a different major version. Breaking changes to exported symbols, struct layouts, or calling conventions require a major version increase. Adding symbols without breaking existing ones increases the minor version.
 
 Before the first stable release, a symbol rename alone may retain the same ABI version. For example, ABI 1.4 identifies builds both before and after the rename to `qortoo_datatype_destroy`. Use the header and static library from the SDK revision pinned by the binding. A matching version alone cannot detect a missing symbol.
 
-Core errors expose `code()`, which FFI uses directly for out-parameters and error callbacks.
-The core mapping is exhaustive: adding a variant requires assigning its code before the core
-can compile. Display identifiers use the same method. Tests pin stable numeric values and
-compare the exported observability constants with core codes.
+Core errors expose `code()`, which FFI uses directly for out-parameters and error callbacks. The core mapping is exhaustive: adding a variant requires assigning its code before the core can compile. Display identifiers use the same method. Tests pin stable numeric values and compare the exported observability constants with core codes.
 
-**Limits on the guarantees.** The distributed native SDK ships only a static library, so a binding gets no shared-library
-loading behavior to rely on. `qortoo-ffi`'s own coverage is not gated on a line-coverage
-percentage, because a boundary crate that is mostly thin forwarding makes that number a poor
-signal of what is actually tested; the null-pointer, invalid-UTF-8, ownership, and error-code
-test matrix is the real bar.
+**Limits on the guarantees.** The distributed native SDK ships only a static library, so a binding gets no shared-library loading behavior to rely on. `qortoo-ffi`'s own coverage is not gated on a line-coverage percentage, because a boundary crate that is mostly thin forwarding makes that number a poor signal of what is actually tested; the null-pointer, invalid-UTF-8, ownership, and error-code test matrix is the real bar.
 
 ## Behavior
 
-**A binding checking compatibility before doing anything else.** `qortoo-go` compares its
-expected ABI major against `qortoo_abi_version_major()` once, at package initialization, and
-panics immediately on a mismatch rather than letting a caller reach a single other function
-first.
+**A binding checking compatibility before doing anything else.** `qortoo-go` compares its expected ABI major against `qortoo_abi_version_major()` once, at package initialization, and panics immediately on a mismatch rather than letting a caller reach a single other function first.
 
-**Constructing a datatype with a handler already attached.** A caller supplies a handler at
-construction, not after, specifically so it is in place before the very first state transition
-can be reported — which can happen as soon as construction returns, if the connectivity backend
-is realtime. `qortoo-go` reflects this by taking a `Handler` as part of its own construction
-options rather than only exposing a post-construction registration call.
+**Constructing a datatype with a handler already attached.** A caller supplies a handler at construction, not after, specifically so it is in place before the very first state transition can be reported — which can happen as soon as construction returns, if the connectivity backend is realtime. `qortoo-go` reflects this by taking a `Handler` as part of its own construction options rather than only exposing a post-construction registration call.
 
-**A transaction rolling back through a foreign callback.** A caller's callback returns a
-non-zero result. The transaction, running through the borrowed handle the callback was given,
-is rolled back exactly as it would be if the equivalent Rust closure had returned an error — the
-foreign language is a caller of the same transaction machinery, not a special case of it.
+**A transaction rolling back through a foreign callback.** A caller's callback returns a non-zero result. The transaction, running through the borrowed handle the callback was given, is rolled back exactly as it would be if the equivalent Rust closure had returned an error — the foreign language is a caller of the same transaction machinery, not a special case of it.
 
-**Userdata released across a language's own memory model.** `qortoo-go` passes a `cgo.Handle`
-through the userdata integer and supplies a drop callback that deletes it. Whether construction
-succeeds, fails after partial setup, or a handler is later replaced or unset, the handle is
-deleted exactly once — the binding never has to reason about which of those paths actually ran
-to know its own resource is released.
+**Userdata released across a language's own memory model.** `qortoo-go` passes a `cgo.Handle` through the userdata integer and supplies a drop callback that deletes it. Whether construction succeeds, fails after partial setup, or a handler is later replaced or unset, the handle is deleted exactly once — the binding never has to reason about which of those paths actually ran to know its own resource is released.
 
-**A caller's trace continuing across the boundary.** A caller passes a W3C `traceparent` into
-one of the context-aware entry points. The boundary restores it as a remote parent and passes
-the resulting span into the same request the event loop later executes under, so the exchange
-and any handler notifications it triggers appear as children of the caller's own span rather
-than of the loop's long-lived background context — see
-[`docs/event-loop.md`](event-loop.md) for why a request carries its origin this way at all.
+**A caller's trace continuing across the boundary.** A caller passes a W3C `traceparent` into one of the context-aware entry points. The boundary restores it as a remote parent and passes the resulting span into the same request the event loop later executes under, so the exchange and any handler notifications it triggers appear as children of the caller's own span rather than of the loop's long-lived background context — see [`docs/event-loop.md`](event-loop.md) for why a request carries its origin this way at all.
 
 ## Rationale
 
-**The split is on signature, not on convenience.** An operation with no reason to know which
-datatype kind it is talking to should not have to be re-declared, re-implemented, and
-re-exported once per kind. An operation whose signature has no other option — construction
-returns a concrete type, a transaction's callback is typed to one — keeps its own symbol
-because there is nothing to share it with, not because sharing was skipped.
+**The split is on signature, not on convenience.** An operation with no reason to know which datatype kind it is talking to should not have to be re-declared, re-implemented, and re-exported once per kind. An operation whose signature has no other option — construction returns a concrete type, a transaction's callback is typed to one — keeps its own symbol because there is nothing to share it with, not because sharing was skipped.
 
-**Handle identity is rechecked at runtime because the header's type safety has a ceiling.** A
-generated header stops a mistake a typed caller would make by construction. It does nothing for
-a caller working through an unsafe cast, a dynamically-typed language's own FFI layer, or a
-manually maintained binding whose declarations have drifted from the real header. Rejecting a
-mismatch explicitly turns all of those into a reported error instead of a misinterpreted
-pointer.
+**Handle identity is rechecked at runtime because the header's type safety has a ceiling.** A generated header stops a mistake a typed caller would make by construction. It does nothing for a caller working through an unsafe cast, a dynamically-typed language's own FFI layer, or a manually maintained binding whose declarations have drifted from the real header. Rejecting a mismatch explicitly turns all of those into a reported error instead of a misinterpreted pointer.
 
-**Not every entry point needs a panic guard, because not every entry point has anywhere to
-report one.** Wrapping a function with no `err_out` parameter would only decide silently
-whether a caught panic looks identical to a legitimate default return — it could not surface
-the difference either way. The guard earns its cost exactly where a caller can actually observe
-its result: entry points that already carry an error out-parameter, or that run foreign
-callback code, which is far more likely to panic than a lock read ever is.
+**Not every entry point needs a panic guard, because not every entry point has anywhere to report one.** Wrapping a function with no `err_out` parameter would only decide silently whether a caught panic looks identical to a legitimate default return — it could not surface the difference either way. The guard earns its cost exactly where a caller can actually observe its result: entry points that already carry an error out-parameter, or that run foreign callback code, which is far more likely to panic than a lock read ever is.
 
-**Userdata is a caller-owned integer instead of a pointer Rust holds.** A callback registration
-that outlives the call that created it has to be droppable independently of Rust's own
-lifetimes, and the one thing every foreign language can hand across a C boundary safely,
-without Rust needing to understand that language's memory model at all, is an integer it
-already owns the meaning of.
+**Userdata is a caller-owned integer instead of a pointer Rust holds.** A callback registration that outlives the call that created it has to be droppable independently of Rust's own lifetimes, and the one thing every foreign language can hand across a C boundary safely, without Rust needing to understand that language's memory model at all, is an integer it already owns the meaning of.
 
-**Numeric error codes travel as-is instead of becoming a per-binding enum.** A hand-translated
-enum in every binding is a second place the taxonomy can drift out of sync with the core, and
-buys nothing a stable, already-unique integer does not already provide. Keeping the number is
-also what lets `errors.Is`-style comparison in a binding work by code alone.
+**Numeric error codes travel as-is instead of becoming a per-binding enum.** A hand-translated enum in every binding is a second place the taxonomy can drift out of sync with the core, and buys nothing a stable, already-unique integer does not already provide. Keeping the number is also what lets `errors.Is`-style comparison in a binding work by code alone.
 
-**The native SDK ships static-only.** A dynamic library carries a build-machine-specific install
-path unless that path is explicitly rewritten, and fixing that up requires a loader-path policy
-specific to each platform. Static linking has neither problem, at the cost of a binding
-re-linking rather than swapping a shared object at deploy time.
+**The native SDK ships static-only.** A dynamic library carries a build-machine-specific install path unless that path is explicitly rewritten, and fixing that up requires a loader-path policy specific to each platform. Static linking has neither problem, at the cost of a binding re-linking rather than swapping a shared object at deploy time.
 
 ## Code Map
 

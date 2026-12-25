@@ -49,41 +49,15 @@ flowchart TD
 
 **Value comparison.** The timestamp determines which write wins. For equal timestamps, the variable compares the [original JSON bytes](q-value.md#json-representation) to detect conflicting payloads.
 
-**The initial value and the reserved zero timestamp.** A variable starts holding JSON `null`
-paired with a synthetic timestamp older than any real write can produce. That reservation is
-enforced on every execution path, local and remote, so no real write can ever collide with the
-initial one. An explicit set of `null` is a distinct, real write with a real timestamp; reading
-cannot tell the two apart, so a reader that must distinguish "still initial" from "explicitly
-set to null" needs its own signal outside the value.
+**The initial value and the reserved zero timestamp.** A variable starts holding JSON `null` paired with a synthetic timestamp older than any real write can produce. That reservation is enforced on every execution path, local and remote, so no real write can ever collide with the initial one. An explicit set of `null` is a distinct, real write with a real timestamp; reading cannot tell the two apart, so a reader that must distinguish "still initial" from "explicitly set to null" needs its own signal outside the value.
 
-**Applying a set.** Comparing an incoming timestamp against the current winning one has four
-outcomes: a strictly greater timestamp replaces the value; a strictly lesser one is ignored as
-stale; an equal timestamp with the same payload is ignored as a duplicate delivery; an equal
-timestamp with a different payload is an error, because two different real writes can never
-share a timestamp — reaching that case means something is corrupt, not merely conflicting. A
-local write is held to a stricter version of the first rule: it must strictly advance the
-timestamp, or it indicates the local clock itself is broken.
+**Applying a set.** Comparing an incoming timestamp against the current winning one has four outcomes: a strictly greater timestamp replaces the value; a strictly lesser one is ignored as stale; an equal timestamp with the same payload is ignored as a duplicate delivery; an equal timestamp with a different payload is an error, because two different real writes can never share a timestamp — reaching that case means something is corrupt, not merely conflicting. A local write is held to a stricter version of the first rule: it must strictly advance the timestamp, or it indicates the local clock itself is broken.
 
-**Rollback restores, it does not invert.** A set's rollback action is a copy of the winning state
-from immediately before it, because the new value alone carries no trace of what it replaced.
-Undoing a transaction's sets in reverse returns both the value and its timestamp exactly to
-where they were before the transaction opened, including back to the initial state if the
-transaction contained the first-ever set. See
-[`docs/transaction-and-rollback.md`](transaction-and-rollback.md) for the mechanism this plugs
-into.
+**Rollback restores, it does not invert.** A set's rollback action is a copy of the winning state from immediately before it, because the new value alone carries no trace of what it replaced. Undoing a transaction's sets in reverse returns both the value and its timestamp exactly to where they were before the transaction opened, including back to the initial state if the transaction contained the first-ever set. See [`docs/transaction-and-rollback.md`](transaction-and-rollback.md) for the mechanism this plugs into.
 
 **Reads are always allowed.** A local `get()` returns a shared `QValue` in every lifecycle state, including on read-only handles. It creates no operation and changes no version. Decoding the returned value can fail if the requested type cannot represent it.
 
-**A snapshot carries the timestamp, not just the value.** Handing a new subscriber only the
-current value and stamping it with catch-up metadata would let an old write that arrives after
-the snapshot incorrectly win, because the snapshot's own timestamp would look newest. Carrying
-the real winning timestamp keeps a late-arriving stale write correctly recognized as stale. A
-snapshot that fails to decode leaves the existing state untouched. The
-[Variable snapshot payload](snapshot-format.md#variable-payload) carries the Lamport clock,
-CUID, and JSON text inside the common QTSN envelope. Variable and Map share framing and
-JSON validation.
-JSON validation checks UTF-8 even inside strings and preserves the original bytes without
-converting numbers or nested values into a Rust JSON value.
+**A snapshot carries the timestamp, not just the value.** Handing a new subscriber only the current value and stamping it with catch-up metadata would let an old write that arrives after the snapshot incorrectly win, because the snapshot's own timestamp would look newest. Carrying the real winning timestamp keeps a late-arriving stale write correctly recognized as stale. A snapshot that fails to decode leaves the existing state untouched. The [Variable snapshot payload](snapshot-format.md#variable-payload) carries the Lamport clock, CUID, and JSON text inside the common QTSN envelope. Variable and Map share framing and JSON validation. JSON validation checks UTF-8 even inside strings and preserves the original bytes without converting numbers or nested values into a Rust JSON value.
 
 ## Behavior
 
@@ -93,57 +67,31 @@ converting numbers or nested values into a Rust JSON value.
 
 ### Reads and writes
 
-**Distinguishing initial from explicitly null.** Both the untouched initial value and an
-explicit `set(&Value::Null)` read back as `null` through a nullable destination; a non-nullable
-destination fails to decode either one the same way. The value alone cannot tell them apart.
+**Distinguishing initial from explicitly null.** Both the untouched initial value and an explicit `set(&Value::Null)` read back as `null` through a nullable destination; a non-nullable destination fails to decode either one the same way. The value alone cannot tell them apart.
 
 **Working in raw bytes.** Use `variable.set(QJson(bytes))` to store pre-encoded JSON and `variable.get().as_bytes()` to borrow the exact bytes.
 
-**A transaction of several sets.** `variable.transaction("tag", |v| { v.set(&a)?; v.set(&b)?;
-Ok(()) })` applies both sets as one local transaction. If the closure returns an error, both are undone and
-the variable is exactly as it was before the transaction opened — including its timestamp.
+**A transaction of several sets.** `variable.transaction("tag", |v| { v.set(&a)?; v.set(&b)?; Ok(()) })` applies both sets as one local transaction. If the closure returns an error, both are undone and the variable is exactly as it was before the transaction opened — including its timestamp.
 
-**Two clients converging.** Client A sets a value and synchronizes; client B, sharing the same
-backend, receives it and reads the same value with the same timestamp. If both set concurrently
-before either synchronizes, the write with the greater timestamp wins on both sides once they
-exchange — deterministically, because ties are broken by client identity rather than left
-ambiguous.
+**Two clients converging.** Client A sets a value and synchronizes; client B, sharing the same backend, receives it and reads the same value with the same timestamp. If both set concurrently before either synchronizes, the write with the greater timestamp wins on both sides once they exchange — deterministically, because ties are broken by client identity rather than left ambiguous.
 
-**A late write that turns out to be stale.** A transaction created before a newer write reaches
-the backend, but delivered after it. Applying it finds its timestamp already behind the current
-winning one and ignores it; the newer value is undisturbed.
+**A late write that turns out to be stale.** A transaction created before a newer write reaches the backend, but delivered after it. Applying it finds its timestamp already behind the current winning one and ignores it; the newer value is undisturbed.
 
-**A new subscriber catching up.** A client subscribes after the variable has already been set
-several times. Instead of replaying every write, it receives one snapshot carrying the current
-value and its timestamp, and is caught up in one step.
+**A new subscriber catching up.** A client subscribes after the variable has already been set several times. Instead of replaying every write, it receives one snapshot carrying the current value and its timestamp, and is caught up in one step.
 
-**A value that fails to encode.** `variable.set(&map_with_a_tuple_key)` fails before any
-operation exists; the variable is untouched and the caller receives the encoding error directly,
-with no handler involved.
+**A value that fails to encode.** `variable.set(&map_with_a_tuple_key)` fails before any operation exists; the variable is untouched and the caller receives the encoding error directly, with no handler involved.
 
 ## Rationale
 
 **Each call chooses its own type.** Successive writes can store different JSON types. `set` accepts any [supported input](q-value.md#write-inputs), and the caller can decode the previous `QValue` independently. `get().deserialize::<T>()` decodes the current value.
 
-**The wire payload is opaque bytes.** The operation that carries a set across the wire never
-interprets its payload — it only measures its size for memory accounting and hides its content
-from logs. Validation happens exactly once, at the public boundary, rather than being repeated
-by every consumer of the operation.
+**The wire payload is opaque bytes.** The operation that carries a set across the wire never interprets its payload — it only measures its size for memory accounting and hides its content from logs. Validation happens exactly once, at the public boundary, rather than being repeated by every consumer of the operation.
 
-**The rollback action never travels with the operation.** The previous state a rollback needs is
-data only the client that produced it can use; putting it on the wire would grow every
-operation by the size of a value nobody else needs, for the sole benefit of a rollback that might
-never happen.
+**The rollback action never travels with the operation.** The previous state a rollback needs is data only the client that produced it can use; putting it on the wire would grow every operation by the size of a value nobody else needs, for the sole benefit of a rollback that might never happen.
 
-**Byte-for-byte storage, not canonical JSON.** Last-writer-wins never compares payloads for
-precedence, and detecting a duplicate relies on comparing bytes from the same wire operation
-rather than independently produced ones. Canonicalizing would spend work solving a problem this
-datatype does not have.
+**Byte-for-byte storage, not canonical JSON.** Last-writer-wins never compares payloads for precedence, and detecting a duplicate relies on comparing bytes from the same wire operation rather than independently produced ones. Canonicalizing would spend work solving a problem this datatype does not have.
 
-**No delete operation.** JSON `null` is a first-class, ordinary value and also the value a
-variable starts with. A concept of deletion is a different guarantee — it needs its own way to
-tell "there was never a value" apart from "the value is null" — and overloading `null` to mean
-both would erase that distinction rather than provide it.
+**No delete operation.** JSON `null` is a first-class, ordinary value and also the value a variable starts with. A concept of deletion is a different guarantee — it needs its own way to tell "there was never a value" apart from "the value is null" — and overloading `null` to mean both would erase that distinction rather than provide it.
 
 ## Code Map
 
