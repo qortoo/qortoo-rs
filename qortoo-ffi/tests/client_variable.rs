@@ -20,8 +20,8 @@ use qortoo_ffi::{
     qortoo_datatype_set_handler, qortoo_datatype_sync, qortoo_datatype_sync_with_context,
     qortoo_datatype_to_json, qortoo_datatype_unset_handler, qortoo_datatype_unsubscribe,
     qortoo_owned_bytes_free, qortoo_variable_as_datatype, qortoo_variable_create,
-    qortoo_variable_free, qortoo_variable_get_raw, qortoo_variable_set_raw,
-    qortoo_variable_subscribe, qortoo_variable_subscribe_or_create, qortoo_variable_transaction,
+    qortoo_variable_free, qortoo_variable_get, qortoo_variable_set, qortoo_variable_subscribe,
+    qortoo_variable_subscribe_or_create, qortoo_variable_transaction,
     qortoo_variable_transaction_with_context,
 };
 use rstest::rstest;
@@ -46,23 +46,21 @@ fn take_owned_bytes(bytes: QortooOwnedBytes) -> String {
     String::from_utf8(copied).expect("owned JSON bytes are UTF-8")
 }
 
-/// `qortoo_variable_set_raw` on the success path, returning the previous value's JSON.
-fn set_raw(variable: *const QortooVariable, json: &str) -> String {
+/// `qortoo_variable_set` on the success path, returning the previous value's JSON.
+fn set_json(variable: *const QortooVariable, json: &str) -> String {
     let mut previous = empty_owned_bytes();
     let mut err = new_err();
-    unsafe {
-        qortoo_variable_set_raw(variable, json.as_ptr(), json.len(), &mut previous, &mut err)
-    };
-    assert_ok(&mut err, "set_raw");
+    unsafe { qortoo_variable_set(variable, json.as_ptr(), json.len(), &mut previous, &mut err) };
+    assert_ok(&mut err, "set_json");
     take_owned_bytes(previous)
 }
 
-/// `qortoo_variable_get_raw` on the success path, returning the current value's JSON.
-fn get_raw(variable: *const QortooVariable) -> String {
+/// `qortoo_variable_get` on the success path, returning the current value's JSON.
+fn get_json(variable: *const QortooVariable) -> String {
     let mut value = empty_owned_bytes();
     let mut err = new_err();
-    unsafe { qortoo_variable_get_raw(variable, &mut value, &mut err) };
-    assert_ok(&mut err, "get_raw");
+    unsafe { qortoo_variable_get(variable, &mut value, &mut err) };
+    assert_ok(&mut err, "get_json");
     take_owned_bytes(value)
 }
 
@@ -95,7 +93,7 @@ fn create_variable(client: &ClientGuard, key_prefix: &str) -> VariableGuard {
 fn can_release_shared_json_bytes_after_freeing_the_datatype() {
     let client = new_client();
     let variable = create_variable(&client, "json");
-    set_raw(variable.0, " [ \"한글\", null ] ");
+    set_json(variable.0, " [ \"한글\", null ] ");
 
     let mut out = empty_owned_bytes();
     let mut err = new_err();
@@ -122,7 +120,7 @@ fn can_report_shared_json_errors_without_returning_a_buffer() {
     unsafe { qortoo_datatype_to_json(datatype, ptr::null_mut(), &mut err) };
     assert_err(&mut err, QORTOO_ERR_INVALID_ARGUMENT, "null JSON output");
 
-    set_raw(variable.0, "1e400");
+    set_json(variable.0, "1e400");
     out.len = 42;
     unsafe { qortoo_datatype_to_json(datatype, &mut out, &mut err) };
     assert_err(&mut err, 214, "JSON value conversion");
@@ -391,7 +389,7 @@ fn can_free_a_null_variable_safely() {
 fn can_read_the_initial_value_as_json_null() {
     let client = new_client();
     let variable = create_variable(&client, "key");
-    assert_eq!(get_raw(variable.0), "null");
+    assert_eq!(get_json(variable.0), "null");
 }
 
 #[test]
@@ -401,12 +399,12 @@ fn can_round_trip_json_and_return_the_previous_value() {
 
     // The first set reports the initial JSON null; the stored value keeps the
     // caller's bytes — object key order included — rather than canonicalizing them.
-    assert_eq!(set_raw(variable.0, r#"{"b":2,"a":1}"#), "null");
-    assert_eq!(get_raw(variable.0), r#"{"b":2,"a":1}"#);
+    assert_eq!(set_json(variable.0, r#"{"b":2,"a":1}"#), "null");
+    assert_eq!(get_json(variable.0), r#"{"b":2,"a":1}"#);
 
     // A later set of a different JSON type returns the previous value verbatim.
-    assert_eq!(set_raw(variable.0, "[1,2,3]"), r#"{"b":2,"a":1}"#);
-    assert_eq!(get_raw(variable.0), "[1,2,3]");
+    assert_eq!(set_json(variable.0, "[1,2,3]"), r#"{"b":2,"a":1}"#);
+    assert_eq!(get_json(variable.0), "[1,2,3]");
 }
 
 #[rstest]
@@ -421,7 +419,7 @@ fn can_reject_invalid_json_with_code_214(#[case] bad_json: &[u8]) {
     let mut previous = empty_owned_bytes();
     let mut err = new_err();
     unsafe {
-        qortoo_variable_set_raw(
+        qortoo_variable_set(
             variable.0,
             bad_json.as_ptr(),
             bad_json.len(),
@@ -435,7 +433,7 @@ fn can_reject_invalid_json_with_code_214(#[case] bad_json: &[u8]) {
         "previous_out must stay the sentinel"
     );
     assert_eq!(
-        get_raw(variable.0),
+        get_json(variable.0),
         "null",
         "the variable must be unchanged"
     );
@@ -449,22 +447,22 @@ fn can_reject_null_arguments_on_the_raw_entry_points() {
     let mut out = empty_owned_bytes();
     let mut err = new_err();
 
-    unsafe { qortoo_variable_set_raw(ptr::null(), json.as_ptr(), json.len(), &mut out, &mut err) };
+    unsafe { qortoo_variable_set(ptr::null(), json.as_ptr(), json.len(), &mut out, &mut err) };
     assert_err(
         &mut err,
         QORTOO_ERR_INVALID_ARGUMENT,
-        "set_raw on null variable",
+        "set_json on null variable",
     );
 
-    unsafe { qortoo_variable_set_raw(variable.0, ptr::null(), 0, &mut out, &mut err) };
+    unsafe { qortoo_variable_set(variable.0, ptr::null(), 0, &mut out, &mut err) };
     assert_err(
         &mut err,
         QORTOO_ERR_INVALID_ARGUMENT,
-        "set_raw with null data",
+        "set_json with null data",
     );
 
     unsafe {
-        qortoo_variable_set_raw(
+        qortoo_variable_set(
             variable.0,
             json.as_ptr(),
             json.len(),
@@ -475,21 +473,21 @@ fn can_reject_null_arguments_on_the_raw_entry_points() {
     assert_err(
         &mut err,
         QORTOO_ERR_INVALID_ARGUMENT,
-        "set_raw with null previous_out",
+        "set_json with null previous_out",
     );
 
-    unsafe { qortoo_variable_get_raw(ptr::null(), &mut out, &mut err) };
+    unsafe { qortoo_variable_get(ptr::null(), &mut out, &mut err) };
     assert_err(
         &mut err,
         QORTOO_ERR_INVALID_ARGUMENT,
-        "get_raw on null variable",
+        "get_json on null variable",
     );
 
-    unsafe { qortoo_variable_get_raw(variable.0, ptr::null_mut(), &mut err) };
+    unsafe { qortoo_variable_get(variable.0, ptr::null_mut(), &mut err) };
     assert_err(
         &mut err,
         QORTOO_ERR_INVALID_ARGUMENT,
-        "get_raw with null value_out",
+        "get_json with null value_out",
     );
 }
 
@@ -511,7 +509,7 @@ fn can_leave_previous_out_untouched_when_a_set_is_not_writable() {
     let json = "42";
     let mut previous = empty_owned_bytes();
     unsafe {
-        qortoo_variable_set_raw(
+        qortoo_variable_set(
             subscribing.0,
             json.as_ptr(),
             json.len(),
@@ -522,7 +520,7 @@ fn can_leave_previous_out_untouched_when_a_set_is_not_writable() {
     assert_err(
         &mut err,
         206, /* NotWritable */
-        "set_raw while subscribing",
+        "set_json while subscribing",
     );
     assert!(
         previous.data.is_null(),
@@ -536,13 +534,13 @@ fn can_read_an_explicit_null_and_a_non_ascii_value_verbatim() {
     let variable = create_variable(&client, "key");
 
     // An explicit `set` of JSON null reads back exactly like the initial value.
-    assert_eq!(set_raw(variable.0, "null"), "null");
-    assert_eq!(get_raw(variable.0), "null");
+    assert_eq!(set_json(variable.0, "null"), "null");
+    assert_eq!(get_json(variable.0), "null");
 
     // Non-ASCII UTF-8 inside a JSON string survives the round trip byte for byte.
     let value = r#"{"greeting":"안녕하세요"}"#;
-    set_raw(variable.0, value);
-    assert_eq!(get_raw(variable.0), value);
+    set_json(variable.0, value);
+    assert_eq!(get_json(variable.0), value);
 }
 
 static TX_SET_ERR_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
@@ -551,7 +549,7 @@ extern "C" fn set_inside_transaction(tx: *mut QortooVariable, _userdata: usize) 
     let json = "[1,2,3]";
     let mut previous = empty_owned_bytes();
     let mut err = new_err();
-    unsafe { qortoo_variable_set_raw(tx, json.as_ptr(), json.len(), &mut previous, &mut err) };
+    unsafe { qortoo_variable_set(tx, json.as_ptr(), json.len(), &mut previous, &mut err) };
     TX_SET_ERR_CODE.store(err.code, std::sync::atomic::Ordering::SeqCst);
     unsafe { qortoo_owned_bytes_free(previous) };
     if err.msg.is_null() { 0 } else { 1 }
@@ -577,7 +575,7 @@ fn can_set_a_value_through_the_borrowed_transaction_handle() {
     assert_eq!(
         TX_SET_ERR_CODE.load(std::sync::atomic::Ordering::SeqCst),
         0,
-        "set_raw on the borrowed transaction handle must succeed"
+        "set_json on the borrowed transaction handle must succeed"
     );
-    assert_eq!(get_raw(variable.0), "[1,2,3]");
+    assert_eq!(get_json(variable.0), "[1,2,3]");
 }

@@ -14,7 +14,7 @@ example, without owning anything defined there.
 |------|---------|
 | Boundary crate | `qortoo-ffi`, the `staticlib` every binding actually links |
 | Shared handle | The one `QortooDatatype` pointer every datatype kind can be reached through for the operations that do not depend on which kind it is |
-| Concrete handle | A kind-specific pointer (`QortooCounter`, `QortooVariable`, `QortooMap`) for operations whose signature has to name that kind |
+| Concrete handle | A kind-specific pointer (`QortooCounter`, `QortooVariable`, `QortooMap`, `QortooList`) for operations whose signature has to name that kind |
 | Guarded entry point | One that wraps its body so a Rust panic cannot unwind into foreign code |
 | ABI major/minor | The compatibility contract a binding checks before making any other call |
 | Native SDK | The staged header, static library, and manifest a binding's build consumes |
@@ -101,13 +101,19 @@ Every returned buffer is released with `qortoo_owned_bytes_free`.
 
 ABI 1.3 adds `qortoo_datatype_to_json` on the shared handle. It serializes the current
 local value as UTF-8 JSON without synchronizing. Counter returns a signed integer,
-Variable its JSON value, and Map an object containing live entries, including JSON nulls.
+Variable its JSON value, Map an object containing live entries, and List an array of live elements. Stored JSON nulls are included.
 The output is caller-owned, and JSON formatting and object key order may vary. On error,
 the output is `{NULL, 0}` and `err_out` carries the error code.
 
 ABI 1.4 exports `qortoo_datatype_destroy` on the shared handle to schedule deletion of the entire datatype. In manual mode, call `qortoo_datatype_sync` on the same handle to confirm deletion. After a transient failure, retry synchronization while the handle remains `Destroying` (5). The caller still releases the concrete handle with its usual free function.
 
 The requester observes confirmation through the existing state callback. A peer observes `Disabled` and a server rejection with code `213`, which is shared by all server rejections. See [Datatype State](datatype-state.md#rules-and-guarantees) for the lifecycle and the handling of pending edits.
+
+ABI 1.5 adds [List](list.md) handles, subscriptions, length, raw JSON operations and transactions. Positions count live elements from zero. Use `qortoo_list_delete` or `qortoo_list_delete_many` for elements and `qortoo_datatype_destroy` on the borrowed shared handle for the entire List.
+
+Batch inserts and updates borrow concatenated JSON bytes and an array of `count` byte lengths. Both pointers must be non-null and the lengths must sum to the buffer size. For example, `1e2null` with lengths `[3, 4]` represents two values. Invalid buffer arguments return 998, malformed JSON returns 214 and an invalid position or empty range returns 215. Each batch is one List operation.
+
+Reads return the selected values. Updates and deletions return the previous values. Release a single `QortooOwnedBytes` with `qortoo_owned_bytes_free`. A `QortooOwnedBatch` contains the original JSON in `bytes` and the corresponding `count` byte lengths in `lengths`. Release the entire batch exactly once with `qortoo_owned_batch_free`. Its fields share that lifetime. Output pointers are required and the library zeroes the output on failure.
 
 **Foreign userdata is released exactly once, on every path, including failure.** A handler or
 transaction registration carries userdata as a plain integer the binding chose, never a pointer
@@ -228,7 +234,7 @@ re-linking rather than swapping a shared object at deploy time.
 | Concern | Location |
 |---------|----------|
 | The `DatatypeHandle` trait and the generic construction, release, projection, and transaction bodies | `qortoo-ffi/src/datatype.rs` |
-| Concrete handles and their kind-specific operations | `qortoo-ffi/src/client.rs`, `qortoo-ffi/src/counter.rs`, `qortoo-ffi/src/variable.rs`, `qortoo-ffi/src/local_connectivity.rs` |
+| Concrete handles and their kind-specific operations | `qortoo-ffi/src/client.rs`, `qortoo-ffi/src/counter.rs`, `qortoo-ffi/src/variable.rs`, `qortoo-ffi/src/map.rs`, `qortoo-ffi/src/list.rs`, `qortoo-ffi/src/local_connectivity.rs` |
 | The panic guard and owned-string/byte-buffer helpers | `qortoo-ffi/src/util.rs` |
 | Core diagnostic codes and message identifiers | `src/errors/{clients,datatypes,push_pull,observability}.rs` (`code()`) |
 | C error out-parameter and boundary-only constants | `qortoo-ffi/src/error.rs` |

@@ -23,6 +23,7 @@
 //!   per-type handle modules
 //! - `counter` — `Counter` handle, operations, transactions, and handlers
 //! - `variable` — `Variable` handle, lifecycle, transactions, and handlers
+//! - `list` — `List` handle, raw JSON operations, and transactions
 //! - `map` — `Map` handle, raw JSON operations, and transactions
 //! - `observability` — process-global logging/tracing/metrics setup and the W3C
 //!   trace-context bridge used by the `*_with_context` entry points
@@ -38,6 +39,7 @@ mod counter;
 mod datatype;
 mod error;
 mod handler;
+mod list;
 mod local_connectivity;
 mod map;
 
@@ -54,6 +56,7 @@ pub use counter::*;
 pub use datatype::*;
 pub use error::*;
 pub use handler::*;
+pub use list::*;
 pub use local_connectivity::*;
 pub use map::*;
 pub use observability::*;

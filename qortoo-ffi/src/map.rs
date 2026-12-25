@@ -9,9 +9,7 @@ use crate::{
     datatype::{self, BuildMode, DatatypeHandle, QortooDatatype, QortooDatatypeOptions},
     error::{QORTOO_ERR_INVALID_ARGUMENT, QortooError, clear_err, set_err},
     messages::ffi as msg,
-    util::{
-        QortooOwnedBytes, bytes_arg, ffi_guard, init_owned_out, into_owned_bytes, require_owned_out,
-    },
+    util::{QortooOwnedBytes, ffi_guard, init_owned_out, require_owned_out, slice_arg},
 };
 
 /// Opaque handle to a `qortoo::Map`. Cheap to clone on the Rust side; every handle
@@ -135,7 +133,7 @@ pub unsafe extern "C" fn qortoo_map_len(map: *const QortooMap) -> usize {
 /// `{NULL, 0}`. A stored JSON null returns the bytes `null`. Release returned
 /// buffers with `qortoo_owned_bytes_free`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qortoo_map_put_raw(
+pub unsafe extern "C" fn qortoo_map_put(
     map: *const QortooMap,
     key: *const u8,
     key_len: usize,
@@ -153,7 +151,7 @@ pub unsafe extern "C" fn qortoo_map_put_raw(
             "previous_out",
             err_out,
             |map, key| {
-                let Some(json) = bytes_arg(data, len, "data", err_out) else {
+                let Some(json) = slice_arg(data, len, "data", err_out) else {
                     return Ok(None);
                 };
                 map.put(key, qortoo::QJson(json))
@@ -163,10 +161,10 @@ pub unsafe extern "C" fn qortoo_map_put_raw(
 }
 
 /// Reads the local value into `value_out`. The key and output buffer follow the
-/// same rules as `qortoo_map_put_raw`. A missing entry returns `{NULL, 0}`
+/// same rules as `qortoo_map_put`. A missing entry returns `{NULL, 0}`
 /// with success.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qortoo_map_get_raw(
+pub unsafe extern "C" fn qortoo_map_get(
     map: *const QortooMap,
     key: *const u8,
     key_len: usize,
@@ -187,10 +185,10 @@ pub unsafe extern "C" fn qortoo_map_get_raw(
 }
 
 /// Removes a live entry and writes its previous value to `previous_out`.
-/// The key and output buffer follow the same rules as `qortoo_map_put_raw`.
+/// The key and output buffer follow the same rules as `qortoo_map_put`.
 /// An absent entry returns `{NULL, 0}` with success.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qortoo_map_remove_raw(
+pub unsafe extern "C" fn qortoo_map_remove(
     map: *const QortooMap,
     key: *const u8,
     key_len: usize,
@@ -232,7 +230,7 @@ unsafe fn with_entry(
             let bytes = if key_len == 0 {
                 &[]
             } else {
-                let Some(bytes) = bytes_arg(key, key_len, "key", err_out) else {
+                let Some(bytes) = slice_arg(key, key_len, "key", err_out) else {
                     return;
                 };
                 bytes
@@ -246,7 +244,7 @@ unsafe fn with_entry(
                 return;
             };
             match apply(map, key) {
-                Ok(Some(value)) => *out = into_owned_bytes(value.as_bytes()),
+                Ok(Some(value)) => *out = value.into(),
                 Ok(None) => {}
                 Err(err) => set_err(err_out, err.code(), &err.to_string()),
             }

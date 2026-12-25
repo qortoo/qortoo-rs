@@ -6,9 +6,9 @@ use qortoo::{DataType, DatatypeState};
 use qortoo_ffi::{
     QORTOO_ERR_INVALID_ARGUMENT, QortooMap, QortooOwnedBytes, qortoo_datatype_get_state,
     qortoo_datatype_get_type, qortoo_map_as_datatype, qortoo_map_create, qortoo_map_free,
-    qortoo_map_get_raw, qortoo_map_len, qortoo_map_put_raw, qortoo_map_remove_raw,
-    qortoo_map_subscribe, qortoo_map_subscribe_or_create, qortoo_map_transaction,
-    qortoo_map_transaction_with_context, qortoo_owned_bytes_free,
+    qortoo_map_get, qortoo_map_len, qortoo_map_put, qortoo_map_remove, qortoo_map_subscribe,
+    qortoo_map_subscribe_or_create, qortoo_map_transaction, qortoo_map_transaction_with_context,
+    qortoo_owned_bytes_free,
 };
 use support::{
     ClientGuard, assert_err, assert_ok, new_err, new_manual_sync_client, take_code_and_message,
@@ -48,7 +48,7 @@ fn can_preserve_map_entry_keys_and_distinguish_absence_from_json_null() {
     let mut out = empty_out();
     let key = b"a\0b";
     unsafe {
-        qortoo_map_put_raw(
+        qortoo_map_put(
             map_handle,
             key.as_ptr(),
             key.len(),
@@ -62,12 +62,12 @@ fn can_preserve_map_entry_keys_and_distinguish_absence_from_json_null() {
     assert!(out.data.is_null());
     assert_eq!(out.len, 0);
 
-    unsafe { qortoo_map_get_raw(map_handle, key.as_ptr(), 1, &mut out, &mut err) };
+    unsafe { qortoo_map_get(map_handle, key.as_ptr(), 1, &mut out, &mut err) };
     assert_ok(&mut err, "read prefix");
     assert!(out.data.is_null());
     assert_eq!(out.len, 0);
 
-    unsafe { qortoo_map_remove_raw(map_handle, key.as_ptr(), key.len(), &mut out, &mut err) };
+    unsafe { qortoo_map_remove(map_handle, key.as_ptr(), key.len(), &mut out, &mut err) };
     assert_ok(&mut err, "remove stored null");
     assert!(!out.data.is_null());
     assert_eq!(
@@ -80,22 +80,22 @@ fn can_preserve_map_entry_keys_and_distinguish_absence_from_json_null() {
         data: ptr::dangling_mut(),
         len: 1,
     };
-    unsafe { qortoo_map_get_raw(map_handle, [0xff].as_ptr(), 1, &mut out, &mut err) };
+    unsafe { qortoo_map_get(map_handle, [0xff].as_ptr(), 1, &mut out, &mut err) };
     assert_err(&mut err, QORTOO_ERR_INVALID_ARGUMENT, "invalid UTF-8 key");
     assert!(out.data.is_null());
     assert_eq!(out.len, 0);
 
-    unsafe { qortoo_map_get_raw(map_handle, key.as_ptr(), usize::MAX, &mut out, &mut err) };
+    unsafe { qortoo_map_get(map_handle, key.as_ptr(), usize::MAX, &mut out, &mut err) };
     let (code, message) = take_code_and_message(&mut err);
     assert_eq!(code, QORTOO_ERR_INVALID_ARGUMENT);
     assert_eq!(
         message.as_deref(),
         Some("[E998] key length exceeds the maximum buffer size")
     );
-    unsafe { qortoo_map_get_raw(map_handle, ptr::null(), 1, &mut out, &mut err) };
+    unsafe { qortoo_map_get(map_handle, ptr::null(), 1, &mut out, &mut err) };
     assert_err(&mut err, QORTOO_ERR_INVALID_ARGUMENT, "null non-empty key");
     unsafe {
-        qortoo_map_get_raw(
+        qortoo_map_get(
             map_handle,
             key.as_ptr(),
             key.len(),
@@ -105,7 +105,7 @@ fn can_preserve_map_entry_keys_and_distinguish_absence_from_json_null() {
     };
     assert_err(&mut err, QORTOO_ERR_INVALID_ARGUMENT, "null value output");
     unsafe {
-        qortoo_map_put_raw(
+        qortoo_map_put(
             map_handle,
             ptr::null(),
             0,
@@ -169,7 +169,7 @@ extern "C" fn write_map_entry(tx: *mut QortooMap, userdata: usize) -> i32 {
         b"aborted"
     };
     unsafe {
-        qortoo_map_put_raw(
+        qortoo_map_put(
             tx,
             key.as_ptr(),
             key.len(),

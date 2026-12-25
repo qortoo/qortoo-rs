@@ -7,6 +7,8 @@ use std::{
     ptr,
 };
 
+use qortoo::QValue;
+
 use crate::{
     error::{QORTOO_ERR_INTERNAL_FFI, QORTOO_ERR_INVALID_ARGUMENT, QortooError, set_err},
     messages::ffi as msg,
@@ -18,6 +20,7 @@ use crate::{
 /// `{data: null, len: 0}` is the "no buffer" sentinel that an output parameter holds
 /// until a call produces a buffer. Freeing the sentinel is a no-op.
 #[repr(C)]
+#[derive(Default)]
 pub struct QortooOwnedBytes {
     /// Start of the buffer, or null for the empty sentinel.
     pub data: *mut u8,
@@ -25,12 +28,10 @@ pub struct QortooOwnedBytes {
     pub len: usize,
 }
 
-impl QortooOwnedBytes {
-    /// The `{null, 0}` sentinel an output parameter is initialized to before a call runs.
-    pub(crate) const EMPTY: Self = Self {
-        data: ptr::null_mut(),
-        len: 0,
-    };
+impl From<QValue> for QortooOwnedBytes {
+    fn from(value: QValue) -> Self {
+        into_owned_bytes(value.as_bytes())
+    }
 }
 
 /// Moves `bytes` into a caller-owned [`QortooOwnedBytes`]. The buffer must be returned
@@ -54,19 +55,19 @@ pub unsafe extern "C" fn qortoo_owned_bytes_free(value: QortooOwnedBytes) {
     drop(unsafe { Box::from_raw(slice) });
 }
 
-/// Initializes an owned-bytes out-parameter to the `{NULL, 0}` sentinel, if non-null.
-pub(crate) unsafe fn init_owned_out(out: *mut QortooOwnedBytes) {
+/// Initializes an owned output to its empty sentinel, if non-null.
+pub(crate) unsafe fn init_owned_out<T: Default>(out: *mut T) {
     if !out.is_null() {
-        unsafe { out.write(QortooOwnedBytes::EMPTY) };
+        unsafe { out.write(T::default()) };
     }
 }
 
-/// Null-checks an owned-bytes out-parameter.
-pub(crate) unsafe fn require_owned_out<'a>(
-    out: *mut QortooOwnedBytes,
+/// Null-checks an owned output.
+pub(crate) unsafe fn require_owned_out<'a, T>(
+    out: *mut T,
     name: &str,
     err_out: *mut QortooError,
-) -> Option<&'a mut QortooOwnedBytes> {
+) -> Option<&'a mut T> {
     match unsafe { out.as_mut() } {
         Some(out) => Some(out),
         None => {
@@ -82,13 +83,13 @@ pub(crate) unsafe fn require_owned_out<'a>(
     }
 }
 
-/// Borrows bytes from a caller-provided buffer for the duration of the call.
-pub(crate) unsafe fn bytes_arg<'a>(
-    data: *const u8,
+/// Borrows aligned elements of nonzero size from a caller-provided buffer for the duration of the call.
+pub(crate) unsafe fn slice_arg<'a, T>(
+    data: *const T,
     len: usize,
     name: &str,
     err_out: *mut QortooError,
-) -> Option<&'a [u8]> {
+) -> Option<&'a [T]> {
     if data.is_null() {
         unsafe {
             set_err(
@@ -99,7 +100,7 @@ pub(crate) unsafe fn bytes_arg<'a>(
         };
         return None;
     }
-    if len > isize::MAX as usize {
+    if len > isize::MAX as usize / size_of::<T>() {
         unsafe {
             set_err(
                 err_out,
@@ -283,6 +284,6 @@ mod tests_util {
 
     #[test]
     fn can_free_the_owned_bytes_sentinel() {
-        unsafe { qortoo_owned_bytes_free(QortooOwnedBytes::EMPTY) };
+        unsafe { qortoo_owned_bytes_free(QortooOwnedBytes::default()) };
     }
 }

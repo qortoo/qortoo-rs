@@ -341,6 +341,8 @@ pub(crate) mod observability {
 pub(crate) mod ffi {
     use std::fmt::Display;
 
+    pub const LIST_LENGTH_MISMATCH: &str = "[E998] element lengths must sum to the data length";
+
     pub const NULL_CLIENT: &str = "[E998] client is null";
 
     pub const NULL_DATATYPE: &str = "[E998] datatype is null";
