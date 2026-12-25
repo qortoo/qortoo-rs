@@ -27,9 +27,17 @@ impl OperationId {
         }
     }
 
-    pub fn next_lamport(&mut self) -> u64 {
-        self.lamport += 1;
-        self.lamport
+    /// Preview the next timestamp without advancing the clock before the write succeeds.
+    pub fn next_lamport(&self) -> Option<u64> {
+        self.lamport.checked_add(1)
+    }
+
+    /// Record the timestamp of a successful local write and count each transaction once.
+    pub(crate) fn advance(&mut self, lamport: u64, is_new_tx: bool) {
+        self.lamport = lamport;
+        if is_new_tx {
+            self.next_cseq();
+        }
     }
 
     pub fn prev_lamport(&mut self) -> u64 {
@@ -42,13 +50,6 @@ impl OperationId {
     pub fn next_cseq(&mut self) -> u64 {
         self.cseq += 1;
         self.cseq
-    }
-
-    pub fn next(&mut self, is_new_tx: bool) {
-        if is_new_tx {
-            self.cseq += 1;
-        }
-        self.lamport += 1;
     }
 
     pub fn prev_cseq(&mut self) -> u64 {
@@ -107,7 +108,7 @@ mod tests_operation_id {
         let mut op_id1 = OperationId::new();
         let op_id2 = OperationId::new();
         assert_eq!(op_id1, op_id2);
-        op_id1.next_lamport();
+        op_id1.advance(op_id1.next_lamport().unwrap(), false);
         assert!(op_id1 > op_id2);
         assert!(op_id2 < op_id1);
         op_id1.prev_lamport();

@@ -14,8 +14,8 @@ use crate::{
         tx_record::TxRecord,
     },
     errors::{
-        datatypes::{DatatypeErrorWithAction, RecoveryAction},
-        messages::snapshot as msg,
+        datatypes::{DatatypeErrorWithAction, InternalReason, RecoveryAction},
+        messages::{datatype as msg, snapshot as snapshot_msg},
         with_err_out,
     },
     operations::{Operation, body::OperationBody, transaction::Transaction},
@@ -108,7 +108,7 @@ impl MutableDatatype {
     ) -> Result<(), DatatypeError> {
         let invalid = || {
             DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(
-                msg::INVALID_SNAPSHOT_ENVELOPE.into(),
+                snapshot_msg::INVALID_SNAPSHOT_ENVELOPE.into(),
             ))
         };
         let [op] = tx.operations.as_slice() else {
@@ -234,7 +234,10 @@ impl MutableDatatype {
                 .map_err(DatatypeError::CollectionPolicyViolation)?;
         }
         let state_bytes = self.crdt.logical_state_bytes();
-        op.set_lamport(self.op_id.lamport + 1);
+        let lamport = self.op_id.next_lamport().ok_or_else(|| {
+            InternalReason::ExecuteOperation(msg::LAMPORT_EXHAUSTED.into()).into_error()
+        })?;
+        op.set_lamport(lamport);
         let outcome = {
             let context = OperationContext::try_new(&op, &self.op_id.cuid, None)?;
             self.crdt.apply_local(&context)?
@@ -253,7 +256,7 @@ impl MutableDatatype {
             op,
             rollback_action,
         );
-        self.op_id.next(is_new_tx);
+        self.op_id.advance(lamport, is_new_tx);
         Ok(return_value)
     }
 
@@ -317,6 +320,35 @@ mod tests_mutable_datatype {
         types::uid::Cuid,
         utils::test_utils::snapshot_write_options,
     };
+
+    #[test]
+    fn can_commit_the_last_valid_write_after_lamport_exhaustion() {
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::List),
+            Default::default(),
+            Default::default(),
+        );
+        mutable.op_id.lamport = u64::MAX - 1;
+        let insert = || Operation::new_list_insert(None, vec![b"1".as_slice().try_into().unwrap()]);
+        mutable.execute_local_operation(insert()).unwrap();
+        let last_id = mutable.op_id.clone();
+        let pending = mutable.tx_record.pending.clone();
+        let state_bytes = mutable.crdt.logical_state_bytes();
+
+        let error = mutable.execute_local_operation(insert()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "[E202] internal error: execute operation: Lamport clock exhausted"
+        );
+        assert_eq!(mutable.op_id, last_id);
+        assert_eq!(mutable.crdt.logical_state_bytes(), state_bytes);
+        assert_eq!(mutable.tx_record.pending, pending);
+        assert_eq!(mutable.tx_record.rollback_action_count(), 1);
+        assert!(mutable.end_transaction(None, true).unwrap());
+        let tx = mutable.push_buffer.iter().next().unwrap();
+        assert_eq!(tx.operations.len(), 1);
+        assert_eq!(tx.operations[0].lamport, u64::MAX);
+    }
 
     #[test]
     fn can_leave_no_trace_for_missing_map_removes() {

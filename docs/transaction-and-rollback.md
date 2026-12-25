@@ -209,6 +209,8 @@ succeeds. A failed operation leaves them untouched, and the next operation takes
 failed one would have used. Committing a transaction advances the transaction sequence once,
 however many operations it contained; each successful operation advances the logical clock.
 
+When the Lamport clock reaches `u64::MAX`, the next local operation returns `[E202] internal error: execute operation: Lamport clock exhausted` before changing the datatype or recording the operation. Earlier writes in the same transaction follow the usual commit and rollback rules.
+
 **Save point.** The counters and lifecycle state are captured when the first operation of a
 local transaction is recorded, rather than when the transaction is requested. A rollback restores
 exactly that snapshot, so a datatype that rolls back is indistinguishable from one where the

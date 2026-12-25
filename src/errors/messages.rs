@@ -98,6 +98,8 @@ pub(crate) mod datatype {
 
     pub const ROLLBACK_ACTION_MISMATCH: &str = "rollback action does not match the CRDT type";
 
+    pub const LAMPORT_EXHAUSTED: &str = "Lamport clock exhausted";
+
     pub const POSITIVE_LAMPORT_REQUIRED: &str =
         "modification operation must use a positive Lamport timestamp";
 

@@ -772,6 +772,20 @@ fn can_continue_the_writer_clock_after_an_empty_list_snapshot() {
         ))
     ));
     assert_eq!(receiver.op_id, original);
+    tx.operations[0].set_lamport(u64::MAX);
+    receiver
+        .apply_snapshot_transaction(&tx, &CheckPoint::new(8, 2))
+        .unwrap();
+    let restored = receiver.op_id.clone();
+    assert_execution_error(
+        receiver.execute_local_operation(Operation::new_list_insert(None, vec![json("1")])),
+        "Lamport clock exhausted",
+    );
+    assert_eq!(receiver.op_id, restored);
+    assert!(receiver.is_transaction_record_empty());
+    assert!(receiver.push_buffer.is_empty());
+    assert_eq!(receiver.crdt.logical_state_bytes(), 0);
+
     tx.operations[0].set_lamport(12);
     receiver
         .apply_snapshot_transaction(&tx, &CheckPoint::new(8, 2))
