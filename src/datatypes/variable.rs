@@ -1,10 +1,9 @@
 use std::sync::Arc;
 
-use serde::{Serialize, de::DeserializeOwned};
 use tracing::trace;
 
 use crate::{
-    DatatypeError, IntoString,
+    DatatypeError, IntoQValue, IntoString, QValue,
     datatypes::{
         common::{ReturnType, datatype_instrument},
         datatype::DatatypeBlanket,
@@ -12,7 +11,6 @@ use crate::{
     },
     errors::{BoxedError, datatypes::InternalReason, messages::datatype as msg},
     operations::Operation,
-    utils::json::{decode_json_value, encode_json_value, validate_json_str},
 };
 
 /// A conflict-free datatype that stores one JSON value.
@@ -29,19 +27,22 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use qortoo::Client;
-/// use serde_json::{Value, json};
+/// use qortoo::{Client, QJson, QValue};
+/// use serde_json::Value;
 ///
 /// let client = Client::builder("doc-example", "variable")
 ///     .build_and_open()
 ///     .unwrap();
 /// let variable = client.create_datatype("status").build_variable().unwrap();
 ///
-/// assert_eq!(variable.get::<Option<String>>().unwrap(), None);
-/// assert_eq!(variable.set("ready").unwrap(), Value::Null);
-/// assert_eq!(variable.get::<String>().unwrap(), "ready");
-/// assert_eq!(variable.set(&true).unwrap(), json!("ready"));
-/// assert!(variable.get::<bool>().unwrap());
+/// assert_eq!(variable.get().deserialize::<Option<String>>().unwrap(), None);
+/// assert_eq!(variable.set("ready").unwrap().to_value().unwrap(), Value::Null);
+/// assert_eq!(variable.get().deserialize::<String>().unwrap(), "ready");
+/// let previous: QValue = variable.set(QJson("true")).unwrap();
+/// assert_eq!(previous.deserialize::<String>().unwrap(), "ready");
+/// assert!(variable.get().deserialize::<bool>().unwrap());
+/// variable.set(previous).unwrap();
+/// assert_eq!(variable.get().deserialize::<String>().unwrap(), "ready");
 /// ```
 #[derive(Clone)]
 pub struct Variable {
@@ -70,52 +71,18 @@ impl Variable {
     }
 
     datatype_instrument! {
-    /// Stores a serializable value as JSON.
+    /// Stores a serializable value, [`QJson`](crate::QJson) input or existing [`QValue`].
+    /// Passing a `QValue` shares its original bytes without re-encoding them.
     ///
-    /// Returns the previous value as a [`serde_json::Value`], which is JSON
-    /// `null` when replacing the initial value. Each write may store a different JSON type.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DatatypeError::ValueConversion`] if encoding the new value
-    /// fails or if the previous value cannot be decoded as a
-    /// [`serde_json::Value`]. Encoding failure leaves the value unchanged.
-    /// Decoding the previous value happens after the write, so the new value
-    /// may already be stored when this method returns the error. Use
-    /// [`set_raw`](Self::set_raw) to replace a value while returning its original bytes.
-    /// Also returns an error if the write is rejected or cannot commit locally.
-    ///
-    /// Inside [`transaction`](Self::transaction), return the error from the
-    /// callback to roll back the batch.
-    pub fn set<T: Serialize + ?Sized>(
-        &self,
-        value: &T,
-    ) -> Result<serde_json::Value, DatatypeError> {
-        let previous = self.set_encoded(encode_json_value(value)?.into())?;
-        decode_json_value(&previous)
-    }}
-
-    datatype_instrument! {
-    /// Stores exactly one UTF-8 JSON value, preserving the supplied bytes verbatim.
-    ///
-    /// Returns the previous value as its original bytes, which are `b"null"`
-    /// when replacing the initial value. Whitespace, property order, and numeric
-    /// formatting are preserved.
+    /// Returns the previous JSON without decoding it. The initial value is JSON
+    /// `null`. Use [`QValue::deserialize`] or [`QValue::to_value`] to decode it.
     ///
     /// # Errors
     ///
-    /// Returns [`DatatypeError::ValueConversion`] for invalid input before
-    /// changing the value. Also returns an error if the write is rejected or
-    /// cannot commit locally.
-    pub fn set_raw(&self, json: &[u8]) -> Result<Box<[u8]>, DatatypeError> {
-        let previous = self.set_encoded(validate_json_str(json)?.as_bytes().into())?;
-        Ok(Box::from(&*previous))
-    }}
-
-    /// Shared write path: records `encoded` as an LWW set and returns the bytes the
-    /// variable held just before it.
-    fn set_encoded(&self, encoded: Arc<[u8]>) -> Result<Arc<[u8]>, DatatypeError> {
-        let op = Operation::new_variable_set(encoded);
+    /// Returns [`DatatypeError::ValueConversion`] for invalid input before mutation.
+    /// Also fails if the write is rejected or cannot commit locally.
+    pub fn set(&self, value: impl IntoQValue) -> Result<QValue, DatatypeError> {
+        let op = Operation::new_variable_set(value.into_q_value()?);
         let ret = self
             .datatype
             .execute_local_operation_as_tx(self.tx_ctx.clone(), op)?;
@@ -126,31 +93,13 @@ impl Variable {
                 InternalReason::ExecuteOperation(msg::UNEXPECTED_RETURN_TYPE.into()).into_error(),
             ),
         }
-    }
+    }}
 
-    /// Returns the current value decoded as `T`.
+    /// Shares the current JSON without copying or decoding it.
     ///
-    /// The initial value and an explicitly stored JSON `null` both decode as
-    /// `None` for `Option<U>` or as [`serde_json::Value::Null`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DatatypeError::ValueConversion`] if the stored value cannot be
-    /// decoded as `T`.
-    pub fn get<T: DeserializeOwned>(&self) -> Result<T, DatatypeError> {
-        decode_json_value(&self.shared_value())
-    }
-
-    /// Returns a copy of the stored JSON bytes.
-    ///
-    /// The initial value is `b"null"`. An explicitly stored value is returned
-    /// exactly as supplied by [`set_raw`](Self::set_raw) or encoded by [`set`](Self::set).
-    pub fn get_raw(&self) -> Box<[u8]> {
-        Box::from(&*self.shared_value())
-    }
-
-    /// Shares the stored JSON bytes so callers can decode them after releasing the read lock.
-    fn shared_value(&self) -> Arc<[u8]> {
+    /// The initial value is JSON `null`. Use [`QValue::as_bytes`] for the
+    /// original bytes or [`QValue::deserialize`] to decode the value.
+    pub fn get(&self) -> QValue {
         self.get_core()
             .read_crdt()
             .as_variable()
@@ -176,7 +125,7 @@ impl Variable {
     ///
     /// # Examples
     ///
-    /// The raw setter accepts JSON numbers such as `1e400` that
+    /// [`crate::QJson`] accepts JSON numbers such as `1e400` that
     /// [`serde_json::Value`] cannot represent. Returning the conversion error
     /// from the callback rolls back the write.
     ///
@@ -187,14 +136,14 @@ impl Variable {
     ///     .build_and_open()
     ///     .unwrap();
     /// let variable = client.create_datatype("measurement").build_variable().unwrap();
-    /// variable.set_raw(b"1e400").unwrap();
+    /// variable.set(qortoo::QJson(b"1e400")).unwrap();
     ///
     /// let result = variable.transaction("replace measurement", |measurement| {
-    ///     measurement.set(&7)?;
+    ///     measurement.set(7)?.to_value()?;
     ///     Ok(())
     /// });
     /// assert!(matches!(result, Err(DatatypeError::TransactionFailed(_))));
-    /// assert_eq!(&*variable.get_raw(), b"1e400");
+    /// assert_eq!(&*variable.get(), b"1e400");
     /// ```
     pub fn transaction<T>(
         &self,
@@ -263,10 +212,16 @@ mod tests_variable {
     fn can_round_trip_typed_values() {
         let variable = Variable::new_for_test(DatatypeState::Creating);
 
-        assert_eq!(variable.set(&sample_profile()).unwrap(), Value::Null);
-        assert_eq!(variable.get::<Profile>().unwrap(), sample_profile());
         assert_eq!(
-            variable.get::<Option<Profile>>().unwrap(),
+            variable.set(sample_profile()).unwrap().to_value().unwrap(),
+            Value::Null
+        );
+        assert_eq!(
+            variable.get().deserialize::<Profile>().unwrap(),
+            sample_profile()
+        );
+        assert_eq!(
+            variable.get().deserialize::<Option<Profile>>().unwrap(),
             Some(sample_profile())
         );
 
@@ -274,21 +229,27 @@ mod tests_variable {
             reason: "eol".to_string(),
         };
         variable.set(&retired).unwrap();
-        assert_eq!(variable.get::<Status>().unwrap(), retired);
+        assert_eq!(variable.get().deserialize::<Status>().unwrap(), retired);
         variable.set(&Status::Active).unwrap();
-        assert_eq!(variable.get::<Status>().unwrap(), Status::Active);
+        assert_eq!(
+            variable.get().deserialize::<Status>().unwrap(),
+            Status::Active
+        );
     }
 
     #[test]
     #[instrument]
-    fn can_reject_a_shape_mismatched_get() {
+    fn can_reject_a_mismatched_type_when_decoding_a_read() {
         let variable = Variable::new_for_test(DatatypeState::Creating);
         variable.set("not a number").unwrap();
 
-        let error = variable.get::<i64>().unwrap_err();
+        let error = variable.get().deserialize::<i64>().unwrap_err();
         assert_eq!(error, DatatypeError::ValueConversion(String::new()));
         // The failed Get did not change the stored value.
-        assert_eq!(variable.get::<String>().unwrap(), "not a number");
+        assert_eq!(
+            variable.get().deserialize::<String>().unwrap(),
+            "not a number"
+        );
     }
 
     #[test]
@@ -296,31 +257,40 @@ mod tests_variable {
     fn can_return_the_previous_value_across_json_types() {
         let variable = Variable::new_for_test(DatatypeState::Creating);
 
-        assert_eq!(variable.set(&42_i64).unwrap(), Value::Null);
+        assert_eq!(
+            variable.set(42_i64).unwrap().to_value().unwrap(),
+            Value::Null
+        );
         let previous = variable.set("text").unwrap();
-        assert_eq!(previous, json!(42));
-        let previous = variable.set(&vec![true, false]).unwrap();
-        assert_eq!(previous, json!("text"));
-        assert_eq!(variable.get::<Vec<bool>>().unwrap(), vec![true, false]);
+        assert_eq!(previous.to_value().unwrap(), json!(42));
+        let previous = variable.set(vec![true, false]).unwrap();
+        assert_eq!(previous.to_value().unwrap(), json!("text"));
+        assert_eq!(
+            variable.get().deserialize::<Vec<bool>>().unwrap(),
+            vec![true, false]
+        );
     }
 
     #[test]
     #[instrument]
     fn can_read_initial_and_explicit_null_into_nullable_destinations() {
         let variable = Variable::new_for_test(DatatypeState::Creating);
-        assert_eq!(variable.get::<Option<i64>>().unwrap(), None);
-        assert_eq!(variable.get::<Value>().unwrap(), Value::Null);
+        assert_eq!(variable.get().deserialize::<Option<i64>>().unwrap(), None);
+        assert_eq!(variable.get().to_value().unwrap(), Value::Null);
 
-        variable.set(&1_i64).unwrap();
-        assert_eq!(variable.set(&Value::Null).unwrap(), json!(1));
-        assert_eq!(variable.get::<Option<i64>>().unwrap(), None);
+        variable.set(1_i64).unwrap();
+        assert_eq!(
+            variable.set(&Value::Null).unwrap().to_value().unwrap(),
+            json!(1)
+        );
+        assert_eq!(variable.get().deserialize::<Option<i64>>().unwrap(), None);
     }
 
     #[test]
     #[instrument]
     fn can_reject_null_for_a_non_nullable_destination() {
         let variable = Variable::new_for_test(DatatypeState::Creating);
-        let error = variable.get::<i64>().unwrap_err();
+        let error = variable.get().deserialize::<i64>().unwrap_err();
         assert_eq!(error, DatatypeError::ValueConversion(String::new()));
     }
 
@@ -334,9 +304,12 @@ mod tests_variable {
         let error = variable.set(&map).unwrap_err();
         assert_eq!(error, DatatypeError::ValueConversion(String::new()));
         assert_eq!(variable.get_client_version(), version);
-        assert_eq!(variable.get::<Value>().unwrap(), Value::Null);
+        assert_eq!(variable.get().to_value().unwrap(), Value::Null);
         // The failed set produced no operation: the next set still sees the initial null.
-        assert_eq!(variable.set(&1_i64).unwrap(), Value::Null);
+        assert_eq!(
+            variable.set(1_i64).unwrap().to_value().unwrap(),
+            Value::Null
+        );
     }
 
     #[test]
@@ -350,7 +323,7 @@ mod tests_variable {
             .build_and_open()
             .unwrap();
         let variable = client.create_datatype(key).build_variable().unwrap();
-        variable.set(&sample_profile()).unwrap();
+        variable.set(sample_profile()).unwrap();
         let state = variable.get_state();
         let version = variable.get_client_version();
         let buffered_transactions = variable
@@ -362,7 +335,10 @@ mod tests_variable {
             .iter()
             .count();
 
-        assert_eq!(variable.get::<Profile>().unwrap(), sample_profile());
+        assert_eq!(
+            variable.get().deserialize::<Profile>().unwrap(),
+            sample_profile()
+        );
         assert_eq!(variable.get_state(), state);
         assert_eq!(variable.get_client_version(), version);
         assert_eq!(
@@ -382,7 +358,7 @@ mod tests_variable {
     #[instrument]
     fn can_reject_a_set_when_the_state_is_not_writable() {
         let variable = Variable::new_for_test(DatatypeState::Disabled);
-        let error = variable.set(&1_i64).unwrap_err();
+        let error = variable.set(1_i64).unwrap_err();
         assert_eq!(error, DatatypeError::NotWritable(String::new()));
     }
 
@@ -390,15 +366,15 @@ mod tests_variable {
     #[instrument]
     fn can_round_trip_raw_json_bytes_without_reformatting() {
         let variable = Variable::new_for_test(DatatypeState::Creating);
-        assert_eq!(&*variable.get_raw(), b"null");
+        assert_eq!(&*variable.get(), b"null");
 
         // Byte-for-byte preservation: key order and insignificant whitespace stay.
         let payload = br#"{ "b": 2, "a": 1 }"#;
-        assert_eq!(&*variable.set_raw(payload).unwrap(), b"null");
-        assert_eq!(&*variable.get_raw(), payload);
+        assert_eq!(&*variable.set(crate::QJson(payload)).unwrap(), b"null");
+        assert_eq!(&*variable.get(), payload);
 
         // The previous value comes back as its stored bytes, not a reserialization.
-        assert_eq!(&*variable.set_raw(b"[1,2,3]").unwrap(), payload);
+        assert_eq!(&*variable.set(crate::QJson(b"[1,2,3]")).unwrap(), payload);
     }
 
     #[test]
@@ -406,20 +382,18 @@ mod tests_variable {
     fn can_reject_raw_json_that_is_not_exactly_one_value() {
         let variable = Variable::new_for_test(DatatypeState::Creating);
         for bad in [b"".as_slice(), b"{", b"1 2", b"null null", b"\xff"] {
-            let error = variable.set_raw(bad).unwrap_err();
+            let error = variable.set(crate::QJson(bad)).unwrap_err();
             assert_eq!(error, DatatypeError::ValueConversion(String::new()));
         }
         // Every rejected set is a no-op.
-        assert_eq!(&*variable.get_raw(), b"null");
+        assert_eq!(&*variable.get(), b"null");
     }
 
     #[test]
     #[instrument]
     fn can_validate_raw_json_before_consulting_write_access() {
-        // `set_raw` shares the write-access gate with `set`; the only ordering it
-        // adds is that malformed JSON is rejected before that gate is reached.
         let variable = Variable::new_for_test(DatatypeState::Disabled);
-        let error = variable.set_raw(b"{").unwrap_err();
+        let error = variable.set(crate::QJson(b"{")).unwrap_err();
         assert_eq!(error, DatatypeError::ValueConversion(String::new()));
     }
 
@@ -430,20 +404,20 @@ mod tests_variable {
         variable.set("before").unwrap();
 
         let result = variable.transaction("success", |v| {
-            v.set(&1_i64).unwrap();
-            v.set(&2_i64).unwrap();
+            v.set(1_i64).unwrap();
+            v.set(2_i64).unwrap();
             Ok(())
         });
         assert!(result.is_ok());
-        assert_eq!(variable.get::<i64>().unwrap(), 2);
+        assert_eq!(variable.get().deserialize::<i64>().unwrap(), 2);
 
         let result = variable.transaction("failure", |v| {
-            v.set(&sample_profile()).unwrap();
+            v.set(sample_profile()).unwrap();
             v.set(&Value::Null).unwrap();
             Err("failed".into())
         });
         assert!(result.is_err());
-        assert_eq!(variable.get::<i64>().unwrap(), 2);
+        assert_eq!(variable.get().deserialize::<i64>().unwrap(), 2);
     }
 
     /// Builds two `Client`s sharing one non-realtime `LocalConnectivity`, so writes only
@@ -477,13 +451,16 @@ mod tests_variable {
 
         let variable2 = client2.subscribe_datatype(key).build_variable().unwrap();
         variable2.sync().unwrap();
-        assert_eq!(variable2.get::<Value>().unwrap(), Value::Null);
+        assert_eq!(variable2.get().to_value().unwrap(), Value::Null);
 
-        variable1.set(&sample_profile()).unwrap();
+        variable1.set(sample_profile()).unwrap();
         variable1.sync().unwrap();
 
         variable2.sync().unwrap();
-        assert_eq!(variable2.get::<Profile>().unwrap(), sample_profile());
+        assert_eq!(
+            variable2.get().deserialize::<Profile>().unwrap(),
+            sample_profile()
+        );
     }
 
     /// Has `client_a` and `client_b` each `Set` once from a shared baseline before either
@@ -514,8 +491,8 @@ mod tests_variable {
         }
 
         (
-            variable_a.get::<String>().unwrap(),
-            variable_b.get::<String>().unwrap(),
+            variable_a.get().deserialize::<String>().unwrap(),
+            variable_b.get().deserialize::<String>().unwrap(),
         )
     }
 
@@ -564,11 +541,11 @@ mod tests_variable {
         // client_a pushes its stale write and, in the same round trip, pulls client_b's two
         // newer transactions; the higher Lamport wins at client_a too.
         variable_a.sync().unwrap();
-        assert_eq!(variable_a.get::<String>().unwrap(), "newer");
+        assert_eq!(variable_a.get().deserialize::<String>().unwrap(), "newer");
 
         // client_b finally receives client_a's stale write; it must not overwrite "newer".
         variable_b.sync().unwrap();
-        assert_eq!(variable_b.get::<String>().unwrap(), "newer");
+        assert_eq!(variable_b.get().deserialize::<String>().unwrap(), "newer");
     }
 
     #[test]
@@ -592,7 +569,7 @@ mod tests_variable {
         // accumulated writes.
         let variable_b = client_b.subscribe_datatype(key).build_variable().unwrap();
         variable_b.sync().unwrap();
-        assert_eq!(variable_b.get::<String>().unwrap(), "second");
+        assert_eq!(variable_b.get().deserialize::<String>().unwrap(), "second");
 
         // The absorbed timestamp is the real winning one, not the initial sentinel: a
         // further client_b Set is correctly ordered after client_a's history and
@@ -600,7 +577,7 @@ mod tests_variable {
         variable_b.set("third").unwrap();
         variable_b.sync().unwrap();
         variable_a.sync().unwrap();
-        assert_eq!(variable_a.get::<String>().unwrap(), "third");
+        assert_eq!(variable_a.get().deserialize::<String>().unwrap(), "third");
     }
 
     #[test]

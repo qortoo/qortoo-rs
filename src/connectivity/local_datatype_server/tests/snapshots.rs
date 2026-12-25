@@ -215,7 +215,7 @@ fn can_serve_a_snapshot_without_accessing_client_state(#[case] keep_busy_handle:
     };
     let mut restored = Crdt::new(DataType::Counter);
     restored
-        .deserialize(&body.data, Default::default(), None)
+        .restore_snapshot(&body.data, Default::default(), None)
         .unwrap();
     assert_eq!(restored.as_counter().unwrap().value(), 7);
     assert!(pulled.transactions.is_empty());
@@ -257,16 +257,26 @@ fn can_apply_snapshot_policy_for_each_available_writer_and_datatype() {
     for codec in [1, 2].into_iter().filter_map(Codec::from_id) {
         for compression in [0, 1].into_iter().filter_map(Compression::from_id) {
             let options = SnapshotWriteOptions { codec, compression };
-            for kind in [DataType::Counter, DataType::Variable, DataType::Map] {
+            for kind in [
+                DataType::Counter,
+                DataType::Variable,
+                DataType::Map,
+                DataType::List,
+            ] {
                 let attr = new_attribute!(kind);
                 let mut server =
                     LocalDatatypeServer::new(&attr, Default::default(), collection_config(options));
                 let mut create = PushPullPack::new(&attr, DatatypeState::Creating);
                 let operation = match kind {
+                    DataType::List => {
+                        Operation::new_list_insert(None, vec![b"7".as_slice().try_into().unwrap()])
+                    }
                     DataType::Counter => Operation::new_counter_increase(7),
-                    DataType::Variable => Operation::new_variable_set(b"[7]".as_slice().into()),
+                    DataType::Variable => {
+                        Operation::new_variable_set(b"[7]".as_slice().try_into().unwrap())
+                    }
                     DataType::Map => {
-                        Operation::new_map_put("key".into(), b"null".as_slice().into())
+                        Operation::new_map_put("key".into(), b"null".as_slice().try_into().unwrap())
                     }
                 };
                 create.transactions = vec![transaction(&create.cuid, 1, operation)];
@@ -288,9 +298,13 @@ fn can_apply_snapshot_policy_for_each_available_writer_and_datatype() {
                 assert_eq!(body.data[7], expected_compression.id());
                 let mut restored = Crdt::new(kind);
                 restored
-                    .deserialize(&body.data, Default::default(), None)
+                    .restore_snapshot(&body.data, Default::default(), None)
                     .unwrap();
                 match kind {
+                    DataType::List => assert_eq!(
+                        restored.as_list().unwrap().shared_live_values()[0].as_ref(),
+                        b"7"
+                    ),
                     DataType::Counter => assert_eq!(restored.as_counter().unwrap().value(), 7),
                     DataType::Variable => {
                         assert_eq!(restored.as_variable().unwrap().value(), b"[7]")
@@ -307,29 +321,23 @@ fn can_apply_snapshot_policy_for_each_available_writer_and_datatype() {
 
 #[test]
 fn can_keep_subscription_progress_when_snapshot_capture_fails() {
-    use crate::types::operation_context::OperationContext;
     let attr = new_attribute!(DataType::Variable);
     let mut server = test_server(&attr);
     let mut create = PushPullPack::new(&attr, DatatypeState::Creating);
     create.transactions = vec![transaction(
         &create.cuid,
         1,
-        Operation::new_variable_set(b"null".as_slice().into()),
+        Operation::new_variable_set(b"null".as_slice().try_into().unwrap()),
     )];
     assert!(server.process(&create, false).unwrap().error.is_none());
     let previous = server.synced.checkpoints[&create.cuid].clone();
     let history_len = server.synced.history.len();
     let pruned = server.synced.sseq_history_pruned;
     let gc_safe = server.synced.sseq_gc_safe;
-    let mut invalid = Crdt::new(DataType::Variable);
-    let mut operation = Operation::new_variable_set(b"not-json".as_slice().into());
-    operation.set_lamport(1);
-    invalid
-        .execute_remote_operation(
-            &OperationContext::try_new(&operation, &create.cuid, None).unwrap(),
-        )
-        .unwrap();
-    let valid = std::mem::replace(&mut server.synced.crdt, invalid);
+    // Force snapshot creation to fail without corrupting validated Variable state.
+    let config = Arc::get_mut(&mut server.synced.config).unwrap();
+    let limit = &mut Arc::get_mut(&mut config.info).unwrap().max_snapshot_bytes;
+    let previous_limit = std::mem::replace(limit, 1);
     let subscribe =
         PushPullPack::with_sub_gen(&attr, DatatypeState::Subscribing, create.sub_gen + 1);
     let pulled = server.process(&subscribe, false).unwrap();
@@ -343,7 +351,8 @@ fn can_keep_subscription_progress_when_snapshot_capture_fails() {
     assert_eq!(server.synced.history.len(), history_len);
     assert_eq!(server.synced.sseq_history_pruned, pruned);
     assert_eq!(server.synced.sseq_gc_safe, gc_safe);
-    server.synced.crdt = valid;
+    let config = Arc::get_mut(&mut server.synced.config).unwrap();
+    Arc::get_mut(&mut config.info).unwrap().max_snapshot_bytes = previous_limit;
     let pulled = server.process(&subscribe, false).unwrap();
     assert!(pulled.error.is_none());
     assert!(pulled.snapshot_transaction.is_some());
@@ -469,7 +478,7 @@ fn can_keep_syncing_when_a_new_subscription_exceeds_the_snapshot_limit() {
     );
     let mut server = LocalDatatypeServer::new(&attr, Default::default(), Arc::new(config));
     let mut push = PushPullPack::new(&attr, DatatypeState::Creating);
-    let set = |value: &str| Operation::new_variable_set(value.as_bytes().into());
+    let set = |value: &str| Operation::new_variable_set(value.as_bytes().try_into().unwrap());
     push.transactions = vec![transaction(&push.cuid, 1, set("1"))];
     assert!(server.process(&push, false).unwrap().error.is_none());
 
@@ -565,7 +574,7 @@ fn can_subscribe_with_one_snapshot_larger_than_the_batch_target() {
         Ok(())
     });
     reader.sync().unwrap();
-    assert_eq!(reader.get::<String>().unwrap(), value);
+    assert_eq!(reader.get().deserialize::<String>().unwrap(), value);
 }
 
 #[test]
@@ -575,14 +584,14 @@ fn can_replace_in_flight_map_removes_with_subscription_snapshot_approvals() {
     let source = creator.create_datatype(f.key.clone()).build_map().unwrap();
     source
         .transaction("seed", |map| {
-            map.put("x", &1)?;
-            map.put("y", &2)?;
+            map.put("x", 1)?;
+            map.put("y", 2)?;
             Ok(())
         })
         .unwrap();
     source.remove("x").unwrap();
     source.remove("y").unwrap();
-    source.put("live", &3).unwrap();
+    source.put("live", 3).unwrap();
     source.sync().unwrap();
     let server = f.server();
     {
@@ -607,7 +616,7 @@ fn can_replace_in_flight_map_removes_with_subscription_snapshot_approvals() {
     interceptor.set_after_pull(move |pull| {
         assert!(pull.has_snapshot());
         assert_eq!(pull.checkpoint, CheckPoint::new(4, 0));
-        writing_replica.put("x", &4).unwrap();
+        writing_replica.put("x", 4).unwrap();
         writing_replica.remove("x").unwrap();
         let wired = weak.upgrade().unwrap();
         let state = wired.core.mutable.read();
@@ -628,7 +637,7 @@ fn can_replace_in_flight_map_removes_with_subscription_snapshot_approvals() {
         assert!(map.contains_key("live"));
         assert_eq!(map.tombstone_sseq("live"), None);
     }
-    replica.put("x", &5).unwrap();
+    replica.put("x", 5).unwrap();
     replica.remove("x").unwrap();
     assert_eq!(
         wired

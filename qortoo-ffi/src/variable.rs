@@ -3,7 +3,7 @@
 //!
 //! Every datatype-agnostic body lives in the `datatype` module behind
 //! [`DatatypeHandle`]; this module keeps the per-type exported symbols plus the
-//! Variable-specific `set_raw`/`get_raw` entry points.
+//! Variable-specific `qortoo_variable_set`/`qortoo_variable_get` entry points.
 
 use std::ffi::c_char;
 
@@ -13,9 +13,7 @@ use crate::{
     client::QortooClient,
     datatype::{self, BuildMode, DatatypeHandle, QortooDatatype, QortooDatatypeOptions},
     error::{QortooError, clear_err, set_err},
-    util::{
-        QortooOwnedBytes, bytes_arg, ffi_guard, init_owned_out, into_owned_bytes, require_owned_out,
-    },
+    util::{QortooOwnedBytes, ffi_guard, init_owned_out, require_owned_out, slice_arg},
 };
 
 /// Opaque handle to a `qortoo::Variable`. Cheap to clone on the Rust side; every handle
@@ -130,7 +128,7 @@ pub unsafe extern "C" fn qortoo_variable_as_datatype(
 
 /// Sets the variable to the JSON value in `len` bytes at `data` — exactly one UTF-8
 /// JSON value, stored verbatim (never reparsed or reordered; see
-/// `qortoo_variable_get_raw`).
+/// `qortoo_variable_get`).
 ///
 /// On success `previous_out` receives the value the variable held just before this set
 /// as a caller-owned buffer (`"null"` for the first set), to be released once with
@@ -140,7 +138,7 @@ pub unsafe extern "C" fn qortoo_variable_as_datatype(
 /// Rejects a null `variable`/`data`/`previous_out` (`QORTOO_ERR_INVALID_ARGUMENT`) and
 /// input that is not exactly one UTF-8 JSON value (code 214).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qortoo_variable_set_raw(
+pub unsafe extern "C" fn qortoo_variable_set(
     variable: *const QortooVariable,
     data: *const u8,
     len: usize,
@@ -158,11 +156,11 @@ pub unsafe extern "C" fn qortoo_variable_set_raw(
             else {
                 return;
             };
-            let Some(json) = bytes_arg(data, len, "data", err_out) else {
+            let Some(json) = slice_arg(data, len, "data", err_out) else {
                 return;
             };
-            match inner.set_raw(json) {
-                Ok(previous) => *previous_out = into_owned_bytes(previous),
+            match inner.set(qortoo::QJson(json)) {
+                Ok(previous) => *previous_out = previous.into(),
                 Err(e) => set_err(err_out, e.code(), &e.to_string()),
             }
         })
@@ -175,7 +173,7 @@ pub unsafe extern "C" fn qortoo_variable_set_raw(
 ///
 /// Rejects a null `variable` or `value_out` (`QORTOO_ERR_INVALID_ARGUMENT`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn qortoo_variable_get_raw(
+pub unsafe extern "C" fn qortoo_variable_get(
     variable: *const QortooVariable,
     value_out: *mut QortooOwnedBytes,
     err_out: *mut QortooError,
@@ -190,7 +188,7 @@ pub unsafe extern "C" fn qortoo_variable_get_raw(
             let Some(value_out) = require_owned_out(value_out, "value_out", err_out) else {
                 return;
             };
-            *value_out = into_owned_bytes(inner.get_raw());
+            *value_out = inner.get().into();
         })
     }
 }

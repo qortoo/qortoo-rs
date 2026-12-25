@@ -1,17 +1,19 @@
 mod allocation_tracking;
 mod lifecycle_benchmark;
 
-use std::{borrow::Cow, sync::Arc};
+use std::borrow::Cow;
 
 use super::{
     SnapshotCodec, buffer_with_capacity,
     counter::SnapshotCounter,
     map::{SnapshotMapBlock, SnapshotMapRow, padding},
+    payload::encode_payload,
     variable::SnapshotVariable,
-    wire::{Codec, HEADER_BYTES, decode_frame, encode_frame, encode_payload, write_size},
+    wire::{HEADER_BYTES, decode_frame, encode_frame, write_size},
 };
 use crate::{
-    SnapshotCompression, SnapshotErrorReason, SnapshotLimits as Limits, SnapshotWriteOptions,
+    SnapshotCodecKind as Codec, SnapshotCompression, SnapshotErrorReason, SnapshotLimits as Limits,
+    SnapshotWriteOptions,
     datatypes::crdts::{
         counter_crdt::CounterCrdt, map_crdt::MapCrdt, timed_node::TimedNode,
         variable_crdt::VariableCrdt,
@@ -40,19 +42,14 @@ fn fixture(count: usize) -> MapCrdt {
         } else {
             Cuid::try_from("0000000000000001").unwrap()
         };
+        let ts = Timestamp::new(1, &cuid);
+        let node = if i % 2 == 0 {
+            TimedNode::tombstone(ts, None)
+        } else {
+            TimedNode::live(ts, b"null".as_slice().try_into().unwrap())
+        };
         state
-            .replace(
-                format!("k{i:04}").into(),
-                Some(TimedNode {
-                    ts: Timestamp::new(1, &cuid),
-                    v: if i % 2 == 0 {
-                        None
-                    } else {
-                        Some(Arc::from(&b"null"[..]))
-                    },
-                    tombstone_sseq: None,
-                }),
-            )
+            .replace(format!("k{i:04}").into(), Some(node))
             .unwrap();
     }
     state
@@ -158,13 +155,13 @@ fn can_preserve_crdt_states_and_reject_incomplete_or_excess_input() {
             extra.push(0);
             assert!(CounterCrdt::decode_snapshot(&extra, LIMITS, None).is_err());
         }
-        let timestamp = Timestamp::new(u64::MAX, &Cuid::new_nil());
+        let ts = Timestamp::new(u64::MAX, &Cuid::new_nil());
         for value in [
             &b" { \"b\":1e400, \"a\":null } "[..],
             b"null",
             b"\"UTF8: \xe2\x98\x83\"",
         ] {
-            let state = VariableCrdt::new(value, &timestamp);
+            let state = VariableCrdt::new(value.try_into().unwrap(), &ts);
             let bytes =
                 VariableCrdt::encode_snapshot(&state, none_options(codec), Limits::UNLIMITED)
                     .unwrap();
@@ -208,7 +205,8 @@ fn can_match_frozen_map_wire_fixtures() {
             entries.sort_unstable_by_key(|(key, _)| *key);
             for (index, (key, node)) in entries.into_iter().enumerate() {
                 if node.v.is_none() {
-                    accepted.entries.get_mut(key).unwrap().tombstone_sseq = Some(index as u64 + 1);
+                    let approved = TimedNode::tombstone(node.ts.clone(), Some(index as u64 + 1));
+                    accepted.replace(key.clone(), Some(approved)).unwrap();
                 }
             }
             let encoded = accepted
@@ -382,8 +380,11 @@ fn can_reject_codec_valid_domain_errors() {
             (1, nil, "{"),
             (1, *b"!000000000000000", "null"),
         ] {
-            if let Ok(cuid) = Cuid::from_bytes(&cuid) {
-                let state = VariableCrdt::new(value.as_bytes(), &Timestamp::new(lamport, &cuid));
+            if let (Ok(cuid), Ok(json)) = (
+                Cuid::from_bytes(&cuid),
+                crate::QValue::try_from(value.as_bytes()),
+            ) {
+                let state = VariableCrdt::new(json, &Timestamp::new(lamport, &cuid));
                 assert!(matches!(
                     state.encode_snapshot(none_options(codec), Limits::UNLIMITED),
                     Err(SnapshotErrorReason::Invalid)
@@ -642,12 +643,12 @@ fn can_encode_a_map_with_tombstones_at_exact_snapshot_byte_limits() {
         for compression in [0, 1].into_iter().filter_map(SnapshotCompression::from_id) {
             let options = SnapshotWriteOptions { codec, compression };
             let state = Crdt::Map(map.clone());
-            let frame = state.serialize(options, Limits::UNLIMITED).unwrap();
+            let frame = state.encode_snapshot(options, Limits::UNLIMITED).unwrap();
             let limits = Limits {
                 max_frame_bytes: frame.len(),
                 max_raw_bytes: raw_len,
             };
-            assert_eq!(state.serialize(options, limits).unwrap(), frame);
+            assert_eq!(state.encode_snapshot(options, limits).unwrap(), frame);
             MapCrdt::decode_snapshot(&frame, limits, None).unwrap();
             for smaller in [
                 Limits {
@@ -660,7 +661,7 @@ fn can_encode_a_map_with_tombstones_at_exact_snapshot_byte_limits() {
                 },
             ] {
                 assert!(matches!(
-                    state.serialize(options, smaller),
+                    state.encode_snapshot(options, smaller),
                     Err(DatatypeError::SnapshotEncode(
                         SnapshotErrorReason::LimitExceeded
                     ))

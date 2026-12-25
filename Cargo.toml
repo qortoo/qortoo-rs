@@ -7,8 +7,8 @@ version = "0.1.0"
 edition = "2024"
 # Rust version policy: Kept at least one year behind the latest release and updated quarterly.
 # - Initial set: 2025-08-16 (set to 1.87.0, originally released 2025-05-15)
-# - Next scheduled review/bump: ~2027-02-13 (target: 1.88.0, released 2025-06-26)
-rust-version = "1.87.0"
+# - Updated: 2026-12-25 (1.92.0, released 2025-12-11)
+rust-version = "1.92.0"
 
 [features]
 default = ["snapshot-bitcode", "snapshot-zstd"]
@@ -41,12 +41,12 @@ observability-metrics = [
 ]
 
 [dependencies]
-zstd = { version = "^0.14.4", default-features = false, optional = true }
+zstd = { version = "^0.14.6", default-features = false, optional = true }
 bitcode = { version = "^0.6.9", optional = true }
-postcard = { version = "^1.1.3", default-features = false, features = ["alloc"], optional = true }
+postcard = { version = "^1.2.0", default-features = false, features = ["alloc"], optional = true }
 # `observability-log` only needs registry support. Managed tracing adds filtering and
 # JSON/fmt support when it installs a complete subscriber.
-tracing-subscriber = { version = "^0.3.23", default-features = false, optional = true }
+tracing-subscriber = { version = "^0.3.24", default-features = false, optional = true }
 # Exporter dependencies are opt-in and restricted to the transports/signals Qortoo uses.
 # Enabling `observability-trace` for unit tests also installs the test trace pipeline.
 opentelemetry_sdk = { version = "^0.33.1", default-features = false, features = [
@@ -61,31 +61,31 @@ metrics-exporter-prometheus = { version = "^0.18.3", default-features = false, f
 ], optional = true }
 tracing-opentelemetry = { version = "^0.34.0", default-features = false, optional = true }
 
-tracing = "^0.1.44"
+tracing = "^0.1.45"
 nanoid = "^0.5.0"
-tokio = { version = "^1.54.1", features = ["full"] }
+tokio = { version = "^1.55.0", features = ["full"] }
 parking_lot = "^0.12.5"
 once_cell = "^1.21.4"
-time = { version = "^0.3.45", features = [
+time = { version = "^0.3.55", features = [
     "formatting",
     "local-offset",
     "macros",
 ] }
 itoa = "^1.0.19"
 derive_more = { version = "^2.1.1", features = ["display", "debug"] }
-chrono = "^0.4.45"
-thiserror = "^2.0.21"
+chrono = "^0.4.46"
+thiserror = "^2.0.24"
 opentelemetry = { version = "^0.33.1" }
 ubyte = "^0.10.4"
 crossbeam-channel = "^0.5.17"
 futures = "^0.3.34"
 btparse = "^0.2.0"
 strum_macros = "^0.28.0"
-regex = "^1.13.1"
-serde = "^1.0.229"
-serde_json = "^1.0.154"
+regex = "^1.13.2"
+serde = "^1.0.230"
+serde_json = "^1.0.157"
 dyn-fmt = "^0.4.3"
-backon = { version = "^1.6.0", default-features = false, features = ["tokio-sleep"] }
+backon = { version = "^1.7.1", default-features = false, features = ["tokio-sleep"] }
 metrics = "^0.24.6"
 
 [[example]]
@@ -118,17 +118,17 @@ required-features = ["observability-trace", "snapshot-bitcode", "snapshot-zstd"]
 [dev-dependencies]
 rstest = "^0.27.0"
 awaitility = "^0.4.1"
-tokio = { version = "^1.54.1", features = ["full", "test-util"] }
+tokio = { version = "^1.55.0", features = ["full", "test-util"] }
 metrics-util = { version = "^0.20.4", features = ["debugging"] }
 serial_test = "^4.0.1"
-tracing-subscriber = { version = "^0.3.23", features = [
+tracing-subscriber = { version = "^0.3.24", features = [
     "json",
     "fmt",
     "env-filter",
 ] }
-ctor = "^1.0.13"
+ctor = "^1.0.15"
 tracing-loki = "^0.2.7"
-url = "^2.5.8"
+url = "^2.5.9"
 metrics-exporter-prometheus = { version = "^0.18.3", default-features = false, features = [
     "http-listener",
 ] }
@@ -141,4 +141,4 @@ opentelemetry-otlp = { version = "0.33.1", default-features = false, features = 
     "grpc-tonic",
 ]}
 tracing-opentelemetry = { version = "^0.34.0", default-features = false }
-pyroscope = { version = "^2.1.5", features = ["backend-pprof-rs"] }
+pyroscope = { version = "^2.2.0", features = ["backend-pprof-rs"] }

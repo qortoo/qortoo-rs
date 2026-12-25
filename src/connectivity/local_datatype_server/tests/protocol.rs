@@ -41,7 +41,7 @@ fn can_reject_deletion_with_transactions_without_changing_backend_state(#[case] 
     let crdt = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let lamport = server.synced.lamport;
     let sseq = server.synced.sseq_at_server;
@@ -83,7 +83,7 @@ fn can_reject_deletion_with_transactions_without_changing_backend_state(#[case] 
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         crdt
     );
@@ -113,7 +113,7 @@ fn can_reject_nonsequential_new_transactions_without_publishing_batch(#[case] se
     let before = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let history = server.synced.history.clone();
     let checkpoints = server.synced.checkpoints.clone();
@@ -140,7 +140,7 @@ fn can_reject_nonsequential_new_transactions_without_publishing_batch(#[case] se
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         before
     );
@@ -171,14 +171,23 @@ fn can_reject_nonsequential_new_transactions_without_publishing_batch(#[case] se
 #[case(DataType::Counter)]
 #[case(DataType::Variable)]
 #[case(DataType::Map)]
+#[case(DataType::List)]
 fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_type: DataType) {
     let attr = new_attribute!(data_type);
     let mut server = test_server(&attr);
     let operation = |value: i64| match data_type {
         DataType::Counter => Operation::new_counter_increase(value),
-        DataType::Variable => Operation::new_variable_set(value.to_string().as_bytes().into()),
+        DataType::Variable => {
+            Operation::new_variable_set(value.to_string().as_bytes().try_into().unwrap())
+        }
+        DataType::List => {
+            Operation::new_list_insert(None, vec![value.to_string().as_bytes().try_into().unwrap()])
+        }
         DataType::Map if value == 10 => Operation::new_map_remove("key".into()),
-        DataType::Map => Operation::new_map_put("key".into(), value.to_string().as_bytes().into()),
+        DataType::Map => Operation::new_map_put(
+            "key".into(),
+            value.to_string().as_bytes().try_into().unwrap(),
+        ),
     };
     let mut pushed = PushPullPack::new(&attr, DatatypeState::Creating);
     // Start Map with an approved tombstone that both new transactions overwrite.
@@ -196,7 +205,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
     let before = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let history = server.synced.history.clone();
     let checkpoints = server.synced.checkpoints.clone();
@@ -217,7 +226,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         before
     );
@@ -235,7 +244,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
     let after = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     assert!(server.process(&pushed, false).unwrap().error.is_none());
     pushed.transactions.clear();
@@ -244,7 +253,7 @@ fn can_reject_a_late_batch_failure_without_advancing_backend_state(#[case] data_
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         after
     );
@@ -281,7 +290,7 @@ fn can_keep_a_failed_creation_unpublished(
     let mut tx = (*transaction(&pushed.cuid, 1, Operation::new_counter_increase(7))).clone();
     match mutation {
         CreationMutation::WrongOperation => {
-            let mut invalid = Operation::new_variable_set(b"7".as_slice().into());
+            let mut invalid = Operation::new_variable_set(b"7".as_slice().try_into().unwrap());
             invalid.set_lamport(2);
             tx.push_operation(invalid);
         }
@@ -991,7 +1000,7 @@ fn can_fence_retired_generations_and_accept_a_fresh_subscription() {
     let crdt = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let head = server.synced.sseq_at_server;
     let gc = server.synced.sseq_gc_safe;
@@ -1024,7 +1033,7 @@ fn can_fence_retired_generations_and_accept_a_fresh_subscription() {
         server
             .synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         crdt
     );
@@ -1094,7 +1103,7 @@ fn can_require_a_snapshot_before_recreating_an_existing_resource(
     let crdt = server
         .synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let checkpoints = server.synced.checkpoints.clone();
     let generations = server.max_sub_gens.clone();
@@ -1117,7 +1126,7 @@ fn can_require_a_snapshot_before_recreating_an_existing_resource(
             server
                 .synced
                 .crdt
-                .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                 .unwrap(),
             crdt
         );
@@ -1154,7 +1163,7 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
     let mut server = test_server(&attr);
     let put = |key: &str, bytes: usize| {
         let value = format!("\"{}\"", "x".repeat(bytes));
-        Operation::new_map_put(key.into(), value.as_bytes().into())
+        Operation::new_map_put(key.into(), value.as_bytes().try_into().unwrap())
     };
     let mut pushed = PushPullPack::new(&attr, DatatypeState::Creating);
     pushed.transactions = vec![
@@ -1172,7 +1181,7 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
     let synced = &server.synced;
     let baseline = synced
         .crdt
-        .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+        .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
         .unwrap();
     let state_bytes = synced.crdt.logical_state_bytes();
     let history = synced.history.clone();
@@ -1208,7 +1217,7 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
     assert_eq!(
         synced
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap(),
         baseline
     );
@@ -1230,4 +1239,38 @@ fn can_apply_collection_policy_to_server_transactions_against_existing_state() {
     pushed.transactions = vec![transaction(&pushed.cuid, 4, remove)];
     assert!(server.process(&pushed, false).unwrap().error.is_none());
     assert_eq!(server.synced.crdt.logical_state_bytes(), 184);
+}
+
+#[test]
+fn can_reject_a_list_batch_when_the_last_element_exceeds_the_server_limit() {
+    let attr = new_attribute!(DataType::List);
+    let mut server = test_server(&attr);
+    let config = Arc::get_mut(&mut server.synced.config).unwrap();
+    Arc::get_mut(&mut config.info).unwrap().max_value_bytes = 10;
+    let insert = |last: &[u8]| {
+        Operation::new_list_insert(
+            None,
+            vec![
+                b"1".as_slice().try_into().unwrap(),
+                last.try_into().unwrap(),
+            ],
+        )
+    };
+    let mut pack = PushPullPack::new(&attr, DatatypeState::Creating);
+    pack.transactions = vec![transaction(&pack.cuid, 1, insert(b"1234567890"))];
+    assert!(server.process(&pack, false).unwrap().error.is_none());
+    let history = server.synced.history.clone();
+    let checkpoints = server.synced.checkpoints.clone();
+    pack.state = DatatypeState::Subscribed;
+    pack.transactions = vec![
+        transaction(&pack.cuid, 2, insert(b"2")),
+        transaction(&pack.cuid, 3, insert(b"12345678901")),
+    ];
+    assert!(matches!(server.process(&pack, false).unwrap().error,
+        Some(PushPullError::CollectionPolicyViolation(detail)) if detail.contains("max_value_bytes")));
+    assert_eq!(server.synced.crdt.as_list().unwrap().len(), 2);
+    assert_eq!(server.synced.history, history);
+    assert_eq!(server.synced.checkpoints, checkpoints);
+    assert_eq!(server.synced.sseq_at_server, 1);
+    assert_eq!(server.synced.lamport, 1);
 }

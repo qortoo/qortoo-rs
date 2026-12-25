@@ -6,11 +6,7 @@ use crate::{
 #[test]
 fn can_require_a_newer_timestamp_for_a_local_operation() {
     let cuid = Cuid::new_nil();
-    let node = TimedNode {
-        ts: Timestamp::new(2, &cuid),
-        v: None,
-        tombstone_sseq: None,
-    };
+    let node = TimedNode::tombstone(Timestamp::new(2, &cuid), None);
 
     for lamport in [1, 2] {
         let error = node

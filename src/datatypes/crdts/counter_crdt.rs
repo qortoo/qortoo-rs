@@ -4,7 +4,7 @@ use crate::{
     DatatypeError,
     datatypes::{
         common::ReturnType,
-        crdts::{LocalOperationOutcome, RollbackAction},
+        crdts::{LocalOperationOutcome, OperationExecutor},
     },
     types::operation_context::OperationContext,
 };
@@ -29,12 +29,22 @@ impl CounterCrdt {
         self.value
     }
 
-    pub(crate) fn execute_local_operation(
+    fn increase_rollback_action(delta: i64) -> CounterRollbackAction {
+        CounterRollbackAction::Increase {
+            delta: delta.wrapping_neg(),
+        }
+    }
+}
+
+impl OperationExecutor for CounterCrdt {
+    type Rollback = CounterRollbackAction;
+
+    fn apply_local(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<LocalOperationOutcome, DatatypeError> {
+    ) -> Result<LocalOperationOutcome<Self::Rollback>, DatatypeError> {
         let delta = context.counter_input()?;
-        let rollback_action = Self::undo_increase(delta);
+        let rollback_action = Self::increase_rollback_action(delta);
         let ret = self.increase_by(delta);
         Ok(LocalOperationOutcome::new(
             ReturnType::Counter(ret),
@@ -42,25 +52,16 @@ impl CounterCrdt {
         ))
     }
 
-    pub(crate) fn execute_remote_operation(
+    fn apply_remote(
         &mut self,
         context: &OperationContext<'_>,
-    ) -> Result<Option<RollbackAction>, DatatypeError> {
+    ) -> Result<Option<Self::Rollback>, DatatypeError> {
         let delta = context.counter_input()?;
         self.increase_by(delta);
-        Ok((delta != 0).then(|| Self::undo_increase(delta)))
+        Ok((delta != 0).then(|| Self::increase_rollback_action(delta)))
     }
 
-    fn undo_increase(delta: i64) -> RollbackAction {
-        RollbackAction::Counter(CounterRollbackAction::Increase {
-            delta: delta.wrapping_neg(),
-        })
-    }
-
-    pub(crate) fn apply_rollback_action(
-        &mut self,
-        action: CounterRollbackAction,
-    ) -> Result<(), DatatypeError> {
+    fn apply_rollback(&mut self, action: Self::Rollback) -> Result<(), DatatypeError> {
         match action {
             CounterRollbackAction::Increase { delta } => {
                 self.increase_by(delta);

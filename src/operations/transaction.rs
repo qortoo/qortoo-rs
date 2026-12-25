@@ -2,7 +2,10 @@ use std::fmt::{Debug, Display, Formatter};
 
 use crate::{
     DataType,
-    operations::{Operation, body::OperationBody},
+    operations::{
+        Operation,
+        body::{OperationBody, OperationBodyProperties},
+    },
     types,
     types::{operation_id::OperationId, uid::Cuid},
 };
@@ -27,12 +30,20 @@ pub struct Transaction {
 
 impl Transaction {
     pub(crate) fn size(&self) -> u64 {
-        let op_size: u64 = self.operations.iter().map(|op| op.size()).sum();
-        let tag_size: u64 = match &self.tag {
-            Some(s) => s.len() as u64,
-            None => 0,
-        };
-        TRANSACTION_CONSTANT_SIZE + tag_size + op_size
+        self.size_with_deletions(|_| {})
+    }
+
+    /// Measures the transaction and reports each deletion position once, even for a batch.
+    pub(crate) fn size_with_deletions(&self, mut on_delete: impl FnMut(usize)) -> u64 {
+        let mut size =
+            TRANSACTION_CONSTANT_SIZE + self.tag.as_ref().map_or(0, |tag| tag.len() as u64);
+        for (index, op) in self.iter().enumerate() {
+            size += op.size();
+            if op.body.can_create_tombstone() {
+                on_delete(index);
+            }
+        }
+        size
     }
 
     pub fn new(cuid: &Cuid, cseq: u64) -> Self {
@@ -82,6 +93,12 @@ impl Transaction {
                         | (
                             DataType::Map,
                             OperationBody::MapPut(_) | OperationBody::MapRemove(_)
+                        )
+                        | (
+                            DataType::List,
+                            OperationBody::ListInsert(_)
+                                | OperationBody::ListUpdate(_)
+                                | OperationBody::ListDelete(_)
                         )
                 )
             })

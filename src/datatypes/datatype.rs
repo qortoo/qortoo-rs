@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// Shared value, metadata, lifecycle, synchronization, and handler methods for
-/// [`Counter`](crate::Counter), [`Variable`](crate::Variable), and [`Map`](crate::Map).
+/// [`Counter`](crate::Counter), [`Variable`](crate::Variable), [`Map`](crate::Map), and [`List`](crate::List).
 ///
 /// Cloning a handle shares the same local value and lifecycle state. Value
 /// reads are available in every lifecycle state. Local value writes require a
@@ -38,12 +38,12 @@ pub trait Datatype {
     ///
     /// Counter returns a signed integer. Variable returns its stored JSON value.
     /// Map returns an object containing its live entries, including entries whose
-    /// value is JSON null. Like other reads, this can observe pending local changes
+    /// value is JSON null. List returns its visible elements in order as an array. Like other reads, this can observe pending local changes
     /// and provisional changes during an active transaction.
     ///
     /// # Errors
     ///
-    /// Returns [`DatatypeError::ValueConversion`] if a Variable or Map value
+    /// Returns [`DatatypeError::ValueConversion`] if a Variable, Map, or List value
     /// cannot be decoded as [`Value`].
     fn to_json(&self) -> Result<Value, DatatypeError>;
 
@@ -53,6 +53,7 @@ pub trait Datatype {
     /// transaction. Counter uses 8 bytes. Variable uses its stored JSON byte
     /// length. Each Map entry uses 42 metadata bytes plus its UTF-8 key length
     /// and, for a live entry, its stored JSON byte length.
+    /// Each List element uses 62 metadata bytes plus its JSON length while live.
     /// Heap allocation, serialized snapshots, and buffered operations have separate sizes.
     fn get_state_bytes(&self) -> u64;
     /// Returns the server sequence recorded in this client's sync checkpoint.
@@ -256,7 +257,7 @@ mod tests_datatype_trait {
         let variable = client.create_datatype("variable").build_variable().unwrap();
         assert_eq!(variable.get_state_bytes(), 4);
         counter.increase().unwrap();
-        variable.set_raw(b" [1, 2, 3] ").unwrap();
+        variable.set(crate::QJson(b" [1, 2, 3] ")).unwrap();
         assert_eq!(counter.get_state_bytes(), 8);
         assert_eq!(variable.get_state_bytes(), 11);
         assert_eq!(

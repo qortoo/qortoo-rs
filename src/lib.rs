@@ -5,7 +5,7 @@
 //!
 //! # Features
 //!
-//! - **CRDT Datatypes**: Conflict-free replicated data types ([`Counter`], [`Variable`], and [`Map`])
+//! - **CRDT Datatypes**: Conflict-free replicated data types ([`Counter`], [`Variable`], [`Map`], and [`List`])
 //! - **Transaction Support**: Atomic transactions with automatic rollback on failure
 //! - **Read-Only Mode**: Create read-only datatypes for observation without modification
 //! - **Event Loop System**: Priority-based event processing with graceful shutdown
@@ -87,7 +87,7 @@ pub use crate::{
     },
     datatypes::{
         builder::DatatypeBuilder, counter::Counter, datatype::Datatype, datatype_set::DatatypeSet,
-        handler::DatatypeHandler, map::Map, variable::Variable,
+        handler::DatatypeHandler, list::List, map::Map, variable::Variable,
     },
     errors::{
         BoxedError,
@@ -98,6 +98,7 @@ pub use crate::{
         common::IntoString,
         datatype::{DataType, DatatypeState},
         snapshot::{SnapshotCodecKind, SnapshotCompression, SnapshotLimits, SnapshotWriteOptions},
+        value::{IntoQValue, QJson, QValue},
     },
 };
 #[cfg(any(feature = "observability-trace", feature = "observability-metrics"))]

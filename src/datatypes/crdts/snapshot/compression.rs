@@ -3,7 +3,7 @@ use ::zstd::zstd_safe::{
     self as zstd, CParameter, DParameter, InBuffer, OutBuffer, zstd_sys::ZSTD_ErrorCode,
 };
 
-use super::buffer_with_capacity;
+use super::{SnapshotResult, buffer_with_capacity};
 use crate::SnapshotErrorReason;
 
 fn native_error(code: zstd::ErrorCode) -> SnapshotErrorReason {
@@ -19,7 +19,7 @@ fn native_error(code: zstd::ErrorCode) -> SnapshotErrorReason {
     }
 }
 
-pub(super) fn encode(raw: &[u8], window_log: u32) -> Result<Vec<u8>, SnapshotErrorReason> {
+pub(super) fn encode(raw: &[u8], window_log: u32) -> SnapshotResult<Vec<u8>> {
     if window_log == 0 {
         return Err(SnapshotErrorReason::Invalid);
     }
@@ -37,11 +37,7 @@ pub(super) fn encode(raw: &[u8], window_log: u32) -> Result<Vec<u8>, SnapshotErr
     Ok(output)
 }
 
-pub(super) fn decode(
-    input: &[u8],
-    declared: usize,
-    window_log: u32,
-) -> Result<Vec<u8>, SnapshotErrorReason> {
+pub(super) fn decode(input: &[u8], declared: usize, window_log: u32) -> SnapshotResult<Vec<u8>> {
     if window_log == 0 {
         return Err(SnapshotErrorReason::Invalid);
     }

@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    Counter, DataType, Datatype, DatatypeState, Map, Variable,
+    Counter, DataType, Datatype, DatatypeState, List, Map, Variable,
     clients::common::ClientCommon,
     datatypes::{
         common::Attribute, datatype::DatatypeBlanket, option::DatatypeOption,
@@ -23,6 +23,8 @@ pub enum DatatypeSet {
     Variable(Variable),
     /// A map handle.
     Map(Map),
+    /// A list handle.
+    List(List),
 }
 
 impl DatatypeSet {
@@ -32,6 +34,7 @@ impl DatatypeSet {
             DatatypeSet::Counter(_) => DataType::Counter,
             DatatypeSet::Variable(_) => DataType::Variable,
             DatatypeSet::Map(_) => DataType::Map,
+            DatatypeSet::List(_) => DataType::List,
         }
     }
 
@@ -41,6 +44,7 @@ impl DatatypeSet {
             DatatypeSet::Counter(cnt) => cnt.get_state(),
             DatatypeSet::Variable(var) => var.get_state(),
             DatatypeSet::Map(map) => map.get_state(),
+            DatatypeSet::List(list) => list.get_state(),
         }
     }
 
@@ -50,6 +54,7 @@ impl DatatypeSet {
             Self::Counter(counter) => counter.get_state_bytes(),
             Self::Variable(variable) => variable.get_state_bytes(),
             Self::Map(map) => map.get_state_bytes(),
+            Self::List(list) => list.get_state_bytes(),
         }
     }
 
@@ -58,6 +63,7 @@ impl DatatypeSet {
             DatatypeSet::Counter(cnt) => cnt.get_core() as *const TransactionalDatatype as usize,
             DatatypeSet::Variable(var) => var.get_core() as *const TransactionalDatatype as usize,
             DatatypeSet::Map(map) => map.get_core() as *const TransactionalDatatype as usize,
+            DatatypeSet::List(list) => list.get_core() as *const TransactionalDatatype as usize,
         }
     }
 
@@ -66,6 +72,7 @@ impl DatatypeSet {
             DatatypeSet::Counter(cnt) => cnt.unsubscribe(),
             DatatypeSet::Variable(var) => var.unsubscribe(),
             DatatypeSet::Map(map) => map.unsubscribe(),
+            DatatypeSet::List(list) => list.unsubscribe(),
         }
     }
 
@@ -75,6 +82,7 @@ impl DatatypeSet {
             Self::Counter(counter) => counter.destroy(),
             Self::Variable(variable) => variable.destroy(),
             Self::Map(map) => map.destroy(),
+            Self::List(list) => list.destroy(),
         }
     }
 
@@ -99,6 +107,13 @@ impl DatatypeSet {
     pub(crate) fn into_map(self) -> Option<Map> {
         match self {
             DatatypeSet::Map(map) => Some(map),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn into_list(self) -> Option<List> {
+        match self {
+            DatatypeSet::List(list) => Some(list),
             _ => None,
         }
     }
@@ -131,6 +146,7 @@ impl DatatypeSet {
             DataType::Counter => DatatypeSet::Counter(Counter::new(datatype)),
             DataType::Variable => DatatypeSet::Variable(Variable::new(datatype)),
             DataType::Map => DatatypeSet::Map(Map::new(datatype)),
+            DataType::List => DatatypeSet::List(List::new(datatype)),
         }
     }
 }
@@ -150,6 +166,12 @@ impl From<Variable> for DatatypeSet {
 impl From<Map> for DatatypeSet {
     fn from(value: Map) -> Self {
         Self::Map(value)
+    }
+}
+
+impl From<List> for DatatypeSet {
+    fn from(value: List) -> Self {
+        Self::List(value)
     }
 }
 

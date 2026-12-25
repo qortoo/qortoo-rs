@@ -2,7 +2,7 @@ use std::sync::{Arc, mpsc};
 
 use qortoo::{
     Client, CollectionInfo, Datatype, DatatypeError, DatatypeHandler, DatatypeSet, DatatypeState,
-    LocalConnectivity, Map, SnapshotCodecKind, SnapshotCompression, SnapshotWriteOptions,
+    LocalConnectivity, Map, QJson, SnapshotCodecKind, SnapshotCompression, SnapshotWriteOptions,
 };
 use serde_json::{Value, json};
 
@@ -26,24 +26,34 @@ fn can_use_map_crud_and_distinguish_null_from_absence() {
         .unwrap();
     let map = client.create_datatype("settings").build_map().unwrap();
     assert!(map.is_empty());
-    assert_eq!(map.get::<Value>("").unwrap(), None);
+    assert_eq!(map.get(""), None);
 
     let raw = b" { \"number\": 9007199254740993 } ";
-    assert_eq!(map.put_raw("other", raw).unwrap(), None);
-    assert_eq!(map.get_raw("other").as_deref(), Some(raw.as_slice()));
+    assert_eq!(map.put("other", QJson(raw)).unwrap(), None);
+    assert_eq!(map.get("other").as_deref(), Some(raw.as_slice()));
     assert_eq!(map.put("", &Value::Null).unwrap(), None);
-    assert_eq!(map.get::<Option<String>>("").unwrap(), Some(None));
+    assert_eq!(
+        map.get("")
+            .map(|v| v.deserialize::<Option<String>>().unwrap()),
+        Some(None)
+    );
     assert!(map.contains_key(""));
     assert_eq!(map.len(), 2);
     assert_eq!(
         map.to_json().unwrap(),
         json!({"": null, "other": {"number": 9007199254740993_u64}})
     );
-    assert_eq!(map.put("", "dark").unwrap(), Some(Value::Null));
-    assert_eq!(map.remove("").unwrap(), Some(json!("dark")));
+    assert_eq!(
+        map.put("", "dark").unwrap().unwrap().to_value().unwrap(),
+        Value::Null
+    );
+    assert_eq!(
+        map.remove("").unwrap().unwrap().to_value().unwrap(),
+        json!("dark")
+    );
     assert_eq!(map.remove("").unwrap(), None);
     assert_eq!(
-        map.remove_raw("other").unwrap().as_deref(),
+        map.remove("other").unwrap().as_deref(),
         Some(raw.as_slice())
     );
     assert!(!map.contains_key(""));
@@ -51,43 +61,54 @@ fn can_use_map_crud_and_distinguish_null_from_absence() {
 }
 
 #[test]
-fn can_preserve_map_values_and_prior_writes_when_conversion_fails() {
+fn can_commit_or_rollback_map_writes_after_explicit_conversion_fails() {
     let client = Client::builder("test-map", "conversion")
         .build_and_open()
         .unwrap();
     let map = client.create_datatype("settings").build_map().unwrap();
-    map.put_raw("wide", b"1e400").unwrap();
+    map.put("wide", QJson(b"1e400")).unwrap();
     assert!(matches!(
         map.to_json(),
         Err(DatatypeError::ValueConversion(_))
     ));
 
     map.transaction("commit valid writes", |map| {
-        map.put("keep", &true)?;
+        map.put("keep", true)?;
         let version = map.get_client_version();
-        for result in [map.put("wide", &0), map.remove("wide")] {
-            assert!(matches!(result, Err(DatatypeError::ValueConversion(_))));
-        }
+        let previous = map.put("wide", 0)?.unwrap();
+        assert_eq!(previous.as_str(), "1e400");
         assert!(matches!(
-            map.put_raw("bad", b"\"\xff\""),
+            previous.to_value(),
+            Err(DatatypeError::ValueConversion(_))
+        ));
+        assert!(matches!(
+            map.put("bad", QJson(b"\"\xff\"")),
             Err(DatatypeError::ValueConversion(_))
         ));
         assert_eq!(map.get_client_version(), version);
         Ok(())
     })
     .unwrap();
-    assert_eq!(map.get::<bool>("keep").unwrap(), Some(true));
-    assert_eq!(map.get_raw("wide").as_deref(), Some(b"1e400".as_slice()));
+    assert_eq!(
+        map.get("keep").map(|v| v.deserialize::<bool>().unwrap()),
+        Some(true)
+    );
+    assert_eq!(
+        map.get("wide").map(|v| v.deserialize::<u32>().unwrap()),
+        Some(0)
+    );
+    map.put("wide", QJson(b"1e400")).unwrap();
     assert!(!map.contains_key("bad"));
     assert_eq!(
-        map.remove_raw("wide").unwrap().as_deref(),
+        map.remove("wide").unwrap().as_deref(),
         Some(b"1e400".as_slice())
     );
 
     let result = map.transaction("rollback writes", |map| {
         map.remove("keep")?;
-        map.put("new", &42)?;
-        map.put_raw("bad", b"null true")?;
+        map.put("new", 42)?;
+        map.put("wide", QJson(b"1e400"))?;
+        map.remove("wide")?.unwrap().to_value()?;
         Ok(())
     });
     assert!(matches!(result, Err(DatatypeError::TransactionFailed(_))));
@@ -103,20 +124,20 @@ fn can_read_map_logical_state_size_with_pending_writes_and_tombstones() {
     let map = client.create_datatype("settings").build_map().unwrap();
     assert_eq!(map.get_state_bytes(), 0);
 
-    map.put_raw("한", b" null ").unwrap();
+    map.put("한", QJson(b" null ")).unwrap();
     assert_eq!(map.get_state_bytes(), 51);
     assert_eq!(map.get_synced_client_version(), 0);
 
     let result = map.transaction("rollback size changes", |map| {
-        map.remove_raw("한")?;
-        map.put_raw("z", b"true")?;
+        map.remove("한")?;
+        map.put("z", QJson(b"true"))?;
         assert_eq!(map.get_state_bytes(), 92);
-        map.put_raw("invalid", b"null true")?;
+        map.put("invalid", QJson(b"null true"))?;
         Ok(())
     });
     assert!(matches!(result, Err(DatatypeError::TransactionFailed(_))));
     assert_eq!(map.get_state_bytes(), 51);
-    map.remove_raw("한").unwrap();
+    map.remove("한").unwrap();
     assert!(map.is_empty());
     assert_eq!(map.get_state_bytes(), 45);
     assert_eq!(
@@ -165,11 +186,14 @@ fn can_sync_map_through_all_builders_and_resolve_its_handler() {
         .unwrap();
     subscribed.sync().unwrap();
     assert_eq!(
-        subscribed.get::<String>("color").unwrap().as_deref(),
+        subscribed
+            .get("color")
+            .map(|v| v.deserialize::<String>().unwrap())
+            .as_deref(),
         Some("blue")
     );
     subscribed.remove("color").unwrap();
-    subscribed.put("count", &42).unwrap();
+    subscribed.put("count", 42).unwrap();
     subscribed.sync().unwrap();
 
     let observer = client("observer");
@@ -204,14 +228,14 @@ fn can_enforce_collection_map_key_and_value_limits() {
     let map = client.create_datatype("settings").build_map().unwrap();
     let key = "한한한a";
     let raw = b"   null   ";
-    map.put_raw(key, raw).unwrap();
-    map.put("reserved-a", &1).unwrap();
+    map.put(key, QJson(raw)).unwrap();
+    map.put("reserved-a", 1).unwrap();
     let version = map.get_client_version();
 
     for result in [
-        map.put_raw("한한한ab", raw),
-        map.put_raw(key, b"    null   "),
-        map.put_raw("reserved", raw),
+        map.put("한한한ab", QJson(raw)),
+        map.put(key, QJson(b"    null   ")),
+        map.put("reserved", QJson(raw)),
     ] {
         assert!(matches!(
             result,
@@ -219,11 +243,8 @@ fn can_enforce_collection_map_key_and_value_limits() {
         ));
     }
     assert_eq!(map.get_client_version(), version);
-    assert_eq!(map.get_raw(key).as_deref(), Some(raw.as_slice()));
-    assert_eq!(
-        map.remove_raw(key).unwrap().as_deref(),
-        Some(raw.as_slice())
-    );
+    assert_eq!(map.get(key).as_deref(), Some(raw.as_slice()));
+    assert_eq!(map.remove(key).unwrap().as_deref(), Some(raw.as_slice()));
     map.sync().unwrap();
 }
 
@@ -247,7 +268,7 @@ fn can_enforce_collection_state_limit_for_map_and_variable() {
     let fits = "x".repeat(9_955);
     let replacement = fits.clone();
     map.transaction("replace a temporary large value", move |map| {
-        map.put("a", &"y".repeat(9_956))?;
+        map.put("a", "y".repeat(9_956))?;
         map.put("a", &replacement)?;
         Ok(())
     })
@@ -267,7 +288,10 @@ fn can_enforce_collection_state_limit_for_map_and_variable() {
         Err(DatatypeError::CollectionPolicyViolation(_))
     ));
     assert_eq!(map.get_state_bytes(), 10_000);
-    assert_eq!(map.get::<String>("a").unwrap(), Some(fits));
+    assert_eq!(
+        map.get("a").map(|v| v.deserialize::<String>().unwrap()),
+        Some(fits)
+    );
     assert!(!map.contains_key("b"));
     assert_eq!(map.get_client_version(), version);
     map.sync().unwrap();
@@ -279,10 +303,10 @@ fn can_enforce_collection_state_limit_for_map_and_variable() {
     assert_eq!(variable.get_state_bytes(), 10_000);
     let version = variable.get_client_version();
     assert!(matches!(
-        variable.set(&"y".repeat(9_999)),
+        variable.set("y".repeat(9_999)),
         Err(DatatypeError::CollectionPolicyViolation(_))
     ));
-    assert_eq!(variable.get::<String>().unwrap(), fits);
+    assert_eq!(variable.get().deserialize::<String>().unwrap(), fits);
     assert_eq!(variable.get_client_version(), version);
     variable.sync().unwrap();
 }
@@ -321,7 +345,7 @@ fn can_keep_pending_writes_when_collection_state_limit_rejects_the_merge(
 
     let payload = "x".repeat(6_000);
     first.put("a", &payload).unwrap();
-    second.put("earlier", &true).unwrap();
+    second.put("earlier", true).unwrap();
     second.put("b", &payload).unwrap();
     first.sync().unwrap();
     let pending_state = if unsubscribe {
@@ -341,7 +365,10 @@ fn can_keep_pending_writes_when_collection_state_limit_rejects_the_merge(
         assert_eq!(second.get_client_version(), client_version);
         assert_eq!(second.get_synced_client_version(), synced_version);
         assert_eq!(
-            second.get::<String>("b").unwrap().as_deref(),
+            second
+                .get("b")
+                .map(|v| v.deserialize::<String>().unwrap())
+                .as_deref(),
             Some(payload.as_str())
         );
         assert!(!second.contains_key("a"));
@@ -359,8 +386,16 @@ fn can_keep_pending_writes_when_collection_state_limit_rejects_the_merge(
     }
     first.sync().unwrap();
     assert!(!first.contains_key("a"));
-    assert_eq!(first.get::<bool>("earlier").unwrap(), Some(true));
-    assert_eq!(first.get::<String>("b").unwrap(), Some(payload));
+    assert_eq!(
+        first
+            .get("earlier")
+            .map(|v| v.deserialize::<bool>().unwrap()),
+        Some(true)
+    );
+    assert_eq!(
+        first.get("b").map(|v| v.deserialize::<String>().unwrap()),
+        Some(payload)
+    );
 }
 
 #[test]
@@ -369,7 +404,7 @@ fn can_keep_map_tombstones_after_syncing_without_gc_support() {
         .build_and_open()
         .unwrap();
     let map = client.create_datatype("settings").build_map().unwrap();
-    map.put("key", &1).unwrap();
+    map.put("key", 1).unwrap();
     map.sync().unwrap();
 
     map.remove("key").unwrap();

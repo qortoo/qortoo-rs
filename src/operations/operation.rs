@@ -19,10 +19,6 @@ impl Operation {
         (size_of::<u64>() + size_of::<SystemTime>()) as u64 + self.body.size()
     }
 
-    pub(crate) fn tombstone_key(&self) -> Option<&str> {
-        self.body.tombstone_key()
-    }
-
     pub fn new(body: OperationBody) -> Self {
         Self {
             lamport: Default::default(),
@@ -76,17 +72,31 @@ mod tests_operation {
     }
 
     #[test]
-    fn can_identify_the_target_of_a_tombstone_creating_operation() {
-        let remove = Operation::new_map_remove("key".into());
-        assert_eq!(remove.tombstone_key(), Some("key"));
+    fn can_identify_operations_that_can_create_tombstones() {
+        use crate::types::{element_id::ElementId, timestamp::Timestamp};
+
+        let id = ElementId::new(&Timestamp::initial(), 0);
+        let value = || b"1".as_slice().try_into().unwrap();
+        assert!(
+            Operation::new_map_remove("key".into())
+                .body
+                .can_create_tombstone()
+        );
+        assert!(
+            Operation::new_list_delete(vec![id.clone()])
+                .body
+                .can_create_tombstone()
+        );
 
         for operation in [
-            Operation::new_map_put("key".into(), Default::default()),
+            Operation::new_map_put("key".into(), value()),
+            Operation::new_list_insert(None, vec![value()]),
+            Operation::new_list_update(vec![(id, value())]),
             Operation::new_counter_increase(1),
-            Operation::new_variable_set(Default::default()),
+            Operation::new_variable_set(b"null".as_slice().try_into().unwrap()),
             Operation::new_snapshot(Box::default()),
         ] {
-            assert_eq!(operation.tombstone_key(), None);
+            assert!(!operation.body.can_create_tombstone());
         }
     }
 

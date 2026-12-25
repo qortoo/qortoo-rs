@@ -1,13 +1,6 @@
 # Counter
 
-A counter is a conflict-free datatype holding one `i64` that changes only by adding a delta.
-Every increment is an operation, not an assignment, so increments made concurrently on
-different replicas all survive rather than one overwriting another — every replica ends up
-holding the sum of every increment ever applied to it. Everything a counter shares with other
-datatypes — local transactions, synchronization, handlers — is defined in
-[`docs/architecture.md`](architecture.md) and
-[`docs/transaction-and-rollback.md`](transaction-and-rollback.md). This document owns only
-what is specific to a counter: its arithmetic and what that arithmetic implies for rollback.
+A counter is a conflict-free datatype holding one `i64` that changes only by adding a delta. Every increment is an operation, not an assignment, so increments made concurrently on different replicas all survive rather than one overwriting another — every replica ends up holding the sum of every increment ever applied to it. Everything a counter shares with other datatypes — local transactions, synchronization, handlers — is defined in [`docs/architecture.md`](architecture.md) and [`docs/transaction-and-rollback.md`](transaction-and-rollback.md). This document owns only what is specific to a counter: its arithmetic and what that arithmetic implies for rollback.
 
 ## Model
 
@@ -20,32 +13,13 @@ what is specific to a counter: its arithmetic and what that arithmetic implies f
 
 ## Rules and Guarantees
 
-**Cumulative.** [`increase_by(delta)`](../src/datatypes/counter.rs) adds `delta` to the current
-value and returns the result; [`increase()`](../src/datatypes/counter.rs) is `increase_by(1)`. A
-remote increment is applied the same way a local one is — as an addition, not a replacement —
-so the order two replicas apply a set of increments in does not change the total they converge
-to. Whether and when that convergence actually happens depends on the connectivity backend in
-use; see [`docs/architecture.md`](architecture.md#rules-and-guarantees) for that limit.
+**Cumulative.** [`increase_by(delta)`](../src/datatypes/counter.rs) adds `delta` to the current value and returns the result; [`increase()`](../src/datatypes/counter.rs) is `increase_by(1)`. A remote increment is applied the same way a local one is — as an addition, not a replacement — so the order two replicas apply a set of increments in does not change the total they converge to. Whether and when that convergence actually happens depends on the connectivity backend in use; see [`docs/architecture.md`](architecture.md#rules-and-guarantees) for that limit.
 
-**Negative deltas decrease.** `increase_by` takes any `i64`, including negative values; there is
-no separate decrement method.
+**Negative deltas decrease.** `increase_by` takes any `i64`, including negative values; there is no separate decrement method.
 
-**Arithmetic wraps, it never panics or saturates.** Every addition — local, remote, and rollback
-— is `i64::wrapping_add`. Increasing `i64::MAX` by `1` produces `i64::MIN`, not an error and not
-a value pinned at the boundary. Wrapping is what keeps rollback exact everywhere in the next
-rule: a saturating or checked counter would make some increments non-invertible right at the
-boundary, and a CRDT operation that behaves differently depending on which replica applies it —
-succeeding on one, saturating on another — cannot converge.
+**Arithmetic wraps, it never panics or saturates.** Every addition — local, remote, and rollback — is `i64::wrapping_add`. Increasing `i64::MAX` by `1` produces `i64::MIN`, not an error and not a value pinned at the boundary. Wrapping is what keeps rollback exact everywhere in the next rule: a saturating or checked counter would make some increments non-invertible right at the boundary, and a CRDT operation that behaves differently depending on which replica applies it — succeeding on one, saturating on another — cannot converge.
 
-**Rollback is the wrapping negation of the delta, and it is exact even at the extreme.** Undoing
-an increment adds `delta.wrapping_neg()`. For every delta except `i64::MIN` this is the
-familiar negative. `i64::MIN` has no representable positive counterpart, so its wrapping
-negation is `i64::MIN` itself — applying it once looks like repeating the original increment,
-not undoing it. It still cancels out: modulo 2^64, `i64::MIN + i64::MIN` is congruent to `0`, so
-applying the same self-inverse delta twice returns the value to exactly where it started. See
-[`docs/transaction-and-rollback.md`](transaction-and-rollback.md) for the general rollback
-mechanism this relies on — rollback here is by recorded inverse, not by restoring a captured
-value the way [`Variable`](variable.md) does.
+**Rollback is the wrapping negation of the delta, and it is exact even at the extreme.** Undoing an increment adds `delta.wrapping_neg()`. For every delta except `i64::MIN` this is the familiar negative. `i64::MIN` has no representable positive counterpart, so its wrapping negation is `i64::MIN` itself — applying it once looks like repeating the original increment, not undoing it. It still cancels out: modulo 2^64, `i64::MIN + i64::MIN` is congruent to `0`, so applying the same self-inverse delta twice returns the value to exactly where it started. See [`docs/transaction-and-rollback.md`](transaction-and-rollback.md) for the general rollback mechanism this relies on — rollback here is by recorded inverse, not by restoring a captured value the way [`Variable`](variable.md) does.
 
 ## Behavior
 
@@ -75,30 +49,15 @@ assert!(failing.is_err());
 assert_eq!(counter.get_value(), 12);
 ```
 
-Two clients converge by exchanging increments through a connectivity backend rather than
-sharing memory directly — see the two-client walkthrough in
-[`docs/getting-started.md`](getting-started.md#syncing-two-clients), which uses a counter for
-exactly this.
+Two clients converge by exchanging increments through a connectivity backend rather than sharing memory directly — see the two-client walkthrough in [`docs/getting-started.md`](getting-started.md#syncing-two-clients), which uses a counter for exactly this.
 
-The [Counter snapshot payload](snapshot-format.md#counter-payload) encodes the current `i64`
-value inside the common QTSN envelope, without timestamps or per-client contributions.
+The [Counter snapshot payload](snapshot-format.md#counter-payload) encodes the current `i64` value inside the common QTSN envelope, without timestamps or per-client contributions.
 
 ## Rationale
 
-**Why an operation-based delta instead of a stored value with a merge function.** Two replicas
-each adding `+1` concurrently must both survive as `+2` total, not collapse to one `+1` the way
-a last-writer-wins value would. Recording the delta as the operation, rather than the resulting
-value, is what makes concurrent increments commute regardless of arrival order.
+**Why an operation-based delta instead of a stored value with a merge function.** Two replicas each adding `+1` concurrently must both survive as `+2` total, not collapse to one `+1` the way a last-writer-wins value would. Recording the delta as the operation, rather than the resulting value, is what makes concurrent increments commute regardless of arrival order.
 
-**Why wrapping instead of checked or saturating arithmetic.** A CRDT operation must have the
-same effect no matter which replica applies it or in what order, or replicas can diverge.
-Checked arithmetic can error on one replica's starting value and succeed on another's for the
-identical operation; saturating arithmetic loses information about how far past the boundary
-an increment actually went, and once two replicas saturate at the same clamp their subsequent
-increments stop being distinguishable from each other. Wrapping addition has neither problem —
-it always succeeds and it is always invertible — which is also why rollback can use a simple
-recorded inverse instead of the exact-restore snapshot [`Variable`](variable.md) needs for its
-own, non-arithmetic value.
+**Why wrapping instead of checked or saturating arithmetic.** A CRDT operation must have the same effect no matter which replica applies it or in what order, or replicas can diverge. Checked arithmetic can error on one replica's starting value and succeed on another's for the identical operation; saturating arithmetic loses information about how far past the boundary an increment actually went, and once two replicas saturate at the same clamp their subsequent increments stop being distinguishable from each other. Wrapping addition has neither problem — it always succeeds and it is always invertible — which is also why rollback can use a simple recorded inverse instead of the exact-restore snapshot [`Variable`](variable.md) needs for its own, non-arithmetic value.
 
 ## Code Map
 

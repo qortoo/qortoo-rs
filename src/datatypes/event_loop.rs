@@ -342,10 +342,10 @@ impl EventLoopRunner<'_> {
         blocking_resp_tx: Option<oneshot::Sender<Option<DatatypeError>>>,
         opt_datatype_error: Option<DatatypeError>,
     ) {
-        if let Some(sender) = blocking_resp_tx {
-            if sender.send(opt_datatype_error).is_err() {
-                error!("failed to respond PushTransaction event");
-            }
+        if let Some(sender) = blocking_resp_tx
+            && sender.send(opt_datatype_error).is_err()
+        {
+            error!("failed to respond PushTransaction event");
         }
     }
 

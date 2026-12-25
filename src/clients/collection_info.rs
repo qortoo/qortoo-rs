@@ -12,11 +12,11 @@ use crate::{
 /// Limits are inclusive. A zero state, key, or value limit disables that check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionInfo {
-    /// Maximum logical state size per datatype, including Map tombstones.
+    /// Maximum logical state size per datatype, including Map and List tombstones.
     pub max_state_bytes: u64,
     /// Maximum UTF-8 size of an individual Map key.
     pub max_key_bytes: u64,
-    /// Maximum size of the stored, uncompressed JSON for an individual Map value.
+    /// Maximum size of the stored, uncompressed JSON for a single Map value or List element.
     pub max_value_bytes: u64,
     /// Map keys disallowed by exact, whole-string match.
     pub forbidden_keys: Vec<String>,
@@ -28,26 +28,44 @@ pub struct CollectionInfo {
 
 impl CollectionInfo {
     pub(crate) fn validate_write(&self, body: &OperationBody) -> Result<(), String> {
-        if let OperationBody::MapPut(put) = body {
-            let key_bytes = put.key.len() as u64;
-            let value_bytes = put.value.len() as u64;
-            if self.max_key_bytes != 0 && key_bytes > self.max_key_bytes {
-                return Err(write_msg::collection_byte_limit(
-                    "max_key_bytes",
-                    key_bytes,
-                    self.max_key_bytes,
-                ));
+        match body {
+            OperationBody::MapPut(put) => {
+                let key_bytes = put.key.len() as u64;
+                if self.max_key_bytes != 0 && key_bytes > self.max_key_bytes {
+                    return Err(write_msg::collection_byte_limit(
+                        "max_key_bytes",
+                        key_bytes,
+                        self.max_key_bytes,
+                    ));
+                }
+                self.validate_value_size(put.value.len())?;
+                if self.forbidden_keys.iter().any(|key| key == &*put.key) {
+                    return Err(write_msg::COLLECTION_FORBIDDEN_KEY.to_owned());
+                }
             }
-            if self.max_value_bytes != 0 && value_bytes > self.max_value_bytes {
-                return Err(write_msg::collection_byte_limit(
-                    "max_value_bytes",
-                    value_bytes,
-                    self.max_value_bytes,
-                ));
+            OperationBody::ListInsert(body) if self.max_value_bytes != 0 => {
+                for value in &body.values {
+                    self.validate_value_size(value.len())?;
+                }
             }
-            if self.forbidden_keys.iter().any(|key| key == &*put.key) {
-                return Err(write_msg::COLLECTION_FORBIDDEN_KEY.to_owned());
+            OperationBody::ListUpdate(body) if self.max_value_bytes != 0 => {
+                for (_, value) in &body.entries {
+                    self.validate_value_size(value.len())?;
+                }
             }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn validate_value_size(&self, len: usize) -> Result<(), String> {
+        let value_bytes = len as u64;
+        if self.max_value_bytes != 0 && value_bytes > self.max_value_bytes {
+            return Err(write_msg::collection_byte_limit(
+                "max_value_bytes",
+                value_bytes,
+                self.max_value_bytes,
+            ));
         }
         Ok(())
     }

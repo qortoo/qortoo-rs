@@ -5,16 +5,17 @@ use tracing::instrument;
 use crate::{
     DatatypeError, DatatypeHandler, DatatypeState, ServerRejectReason,
     datatypes::{
+        Crdt, GarbageCollect, OperationExecutor,
         common::{Attribute, ReturnType},
-        crdts::{Crdt, GarbageCollect, LocalOperationOutcome, SnapshotHead},
+        crdts::{LocalOperationOutcome, SnapshotHead},
         effects::{DatatypeEffect, DatatypeEffectBatch},
         handler::HandlersManager,
         push_buffer::{MemoryPushBuffer, PushBuffer},
         tx_record::TxRecord,
     },
     errors::{
-        datatypes::{DatatypeErrorWithAction, RecoveryAction},
-        messages::snapshot as msg,
+        datatypes::{DatatypeErrorWithAction, InternalReason, RecoveryAction},
+        messages::{datatype as msg, snapshot as snapshot_msg},
         with_err_out,
     },
     operations::{Operation, body::OperationBody, transaction::Transaction},
@@ -32,7 +33,7 @@ pub struct MutableDatatype {
     pub checkpoint: CheckPoint,
     /// Applied sseq recorded after a successful pull leaves no pending transactions;
     /// reported as sseq_gc_safe in the next push so older buffered writes cannot outlive GC.
-    pub(super) sseq_gc_safe: u64,
+    pub(super) sseq_gc_ack: u64,
     pub(super) sub_gen: u64,
     pub(super) needs_snapshot: bool,
     state: DatatypeState,
@@ -53,7 +54,7 @@ impl MutableDatatype {
             push_buffer: MemoryPushBuffer::new(attr.option.clone()),
             tx_record: TxRecord::new(state, op_id.clone()),
             checkpoint: CheckPoint::default(),
-            sseq_gc_safe: 0,
+            sseq_gc_ack: 0,
             sub_gen: attr.client_common.next_sub_gen(),
             needs_snapshot: false,
             handlers_manager: HandlersManager::new(attr.clone(), handlers),
@@ -83,16 +84,18 @@ impl MutableDatatype {
     /// Reclaims acknowledged writes, updates GC progress, and applies the response state.
     pub(super) fn finish_pull(
         &mut self,
-        local_sseqs: impl Iterator<Item = u64>,
+        pushed_sseqs: impl Iterator<Item = u64>,
         response_state: DatatypeState,
     ) {
-        let acknowledged = self.push_buffer.deque(self.checkpoint.cseq);
-        // A validated history page supplies one sseq per dequeued transaction, in cseq order.
-        // A snapshot supplies none: reclaim the writes without assigning tombstone sseqs.
-        self.crdt
-            .acknowledge_local_tombstones(acknowledged.into_iter().zip(local_sseqs));
+        self.push_buffer.dequeue_pushed_transactions(
+            self.checkpoint.cseq,
+            pushed_sseqs,
+            |writer, op, sseq| {
+                self.crdt.mark_tombstones_for_gc(writer, op, sseq);
+            },
+        );
         if self.push_buffer.is_empty() {
-            self.sseq_gc_safe = self.checkpoint.sseq;
+            self.sseq_gc_ack = self.checkpoint.sseq;
         }
         self.needs_snapshot = false;
         self.set_state(response_state);
@@ -105,7 +108,7 @@ impl MutableDatatype {
     ) -> Result<(), DatatypeError> {
         let invalid = || {
             DatatypeError::ServerRejected(ServerRejectReason::ProtocolViolation(
-                msg::INVALID_SNAPSHOT_ENVELOPE.into(),
+                snapshot_msg::INVALID_SNAPSHOT_ENVELOPE.into(),
             ))
         };
         let [op] = tx.operations.as_slice() else {
@@ -117,7 +120,7 @@ impl MutableDatatype {
         if tx.sseq != checkpoint.sseq || !tx.cuid.is_nil() || tx.cseq != 0 {
             return Err(invalid());
         }
-        self.crdt.deserialize(
+        self.crdt.restore_snapshot(
             &body.data,
             self.attr.client_common.snapshot_decode_limits,
             Some(SnapshotHead {
@@ -137,7 +140,7 @@ impl MutableDatatype {
             let rollback_actions = self.tx_record.take_rollback_actions();
             debug_assert_eq!(tx.operations.len(), rollback_actions.len());
             for action in rollback_actions.into_iter().rev() {
-                if let Err(e) = self.crdt.apply_rollback_action(action) {
+                if let Err(e) = self.crdt.apply_rollback(action) {
                     with_err_out!(e);
                 }
             }
@@ -151,7 +154,7 @@ impl MutableDatatype {
     /// Returns `Ok(true)` when a committed transaction was enqueued into the push buffer,
     /// `Ok(false)` when rolled back or when no operation was recorded.
     /// Policy and enqueue failures retain `pending` so that
-    /// `RecoveryAction::RollbackTransaction` can undo the transaction.
+    /// `RecoveryAction::RollbackTransaction` can roll back the transaction.
     pub fn end_transaction(
         &mut self,
         tag: Option<String>,
@@ -180,14 +183,14 @@ impl MutableDatatype {
         if let Some(mut tx) = self.tx_record.pending.take() {
             tx.set_tag(tag);
             let tx = Arc::new(tx);
-            if tx.cuid == self.op_id.cuid {
-                if let Err(err) = self.push_buffer.enqueue(tx.clone()) {
-                    // The clone passed to enqueue is dropped on failure, so this Arc is unique
-                    // again. Restore the wire transaction while retaining its rollback actions
-                    // so RecoveryAction::RollbackTransaction can undo the local changes.
-                    self.tx_record.pending = Arc::try_unwrap(tx).ok();
-                    return Err(err);
-                }
+            if tx.cuid == self.op_id.cuid
+                && let Err(err) = self.push_buffer.enqueue(tx.clone())
+            {
+                // The clone passed to enqueue is dropped on failure, so this Arc is unique
+                // again. Restore the wire transaction while retaining its rollback actions
+                // so RecoveryAction::RollbackTransaction can roll back the local changes.
+                self.tx_record.pending = Arc::try_unwrap(tx).ok();
+                return Err(err);
             }
             self.tx_record.discard_rollback_actions();
             return Ok(true);
@@ -207,7 +210,7 @@ impl MutableDatatype {
             RecoveryAction::Resubscribe | RecoveryAction::ResubscribeWithBackOff => {
                 self.sub_gen = self.attr.client_common.next_sub_gen();
                 self.checkpoint = CheckPoint::default();
-                self.sseq_gc_safe = 0;
+                self.sseq_gc_ack = 0;
                 self.needs_snapshot = true;
                 self.reset();
                 self.set_state(DatatypeState::SubscribingOrCreating);
@@ -218,7 +221,7 @@ impl MutableDatatype {
 
     pub fn execute_remote_transaction(&mut self, tx: &Transaction) -> Result<(), DatatypeError> {
         self.crdt
-            .execute_remote_transaction(tx, &mut self.op_id.lamport)
+            .apply_remote_transaction(tx, &mut self.op_id.lamport)
     }
 
     #[instrument(skip_all)]
@@ -231,10 +234,13 @@ impl MutableDatatype {
                 .map_err(DatatypeError::CollectionPolicyViolation)?;
         }
         let state_bytes = self.crdt.logical_state_bytes();
-        op.set_lamport(self.op_id.lamport + 1);
+        let lamport = self.op_id.next_lamport().ok_or_else(|| {
+            InternalReason::ExecuteOperation(msg::LAMPORT_EXHAUSTED.into()).into_error()
+        })?;
+        op.set_lamport(lamport);
         let outcome = {
             let context = OperationContext::try_new(&op, &self.op_id.cuid, None)?;
-            self.crdt.execute_local_operation(&context)?
+            self.crdt.apply_local(&context)?
         };
         let (return_value, rollback_action) = match outcome {
             LocalOperationOutcome::Applied {
@@ -250,7 +256,7 @@ impl MutableDatatype {
             op,
             rollback_action,
         );
-        self.op_id.next(is_new_tx);
+        self.op_id.advance(lamport, is_new_tx);
         Ok(return_value)
     }
 
@@ -276,10 +282,10 @@ impl MutableDatatype {
             self.state = new_state;
             // Detach before scheduling callbacks, so a Disabled callback can build
             // a replacement without observing the old instance in the client table.
-            if new_state == DatatypeState::Disabled {
-                if let Some(target) = self.attr.datatype_target() {
-                    self.effects.push(DatatypeEffect::Detach(target));
-                }
+            if new_state == DatatypeState::Disabled
+                && let Some(target) = self.attr.datatype_target()
+            {
+                self.effects.push(DatatypeEffect::Detach(target));
             }
             if let Some(notification) = self
                 .handlers_manager
@@ -316,6 +322,35 @@ mod tests_mutable_datatype {
     };
 
     #[test]
+    fn can_commit_the_last_valid_write_after_lamport_exhaustion() {
+        let mut mutable = MutableDatatype::new(
+            new_attribute!(DataType::List),
+            Default::default(),
+            Default::default(),
+        );
+        mutable.op_id.lamport = u64::MAX - 1;
+        let insert = || Operation::new_list_insert(None, vec![b"1".as_slice().try_into().unwrap()]);
+        mutable.execute_local_operation(insert()).unwrap();
+        let last_id = mutable.op_id.clone();
+        let pending = mutable.tx_record.pending.clone();
+        let state_bytes = mutable.crdt.logical_state_bytes();
+
+        let error = mutable.execute_local_operation(insert()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "[E202] internal error: execute operation: Lamport clock exhausted"
+        );
+        assert_eq!(mutable.op_id, last_id);
+        assert_eq!(mutable.crdt.logical_state_bytes(), state_bytes);
+        assert_eq!(mutable.tx_record.pending, pending);
+        assert_eq!(mutable.tx_record.rollback_action_count(), 1);
+        assert!(mutable.end_transaction(None, true).unwrap());
+        let tx = mutable.push_buffer.iter().next().unwrap();
+        assert_eq!(tx.operations.len(), 1);
+        assert_eq!(tx.operations[0].lamport, u64::MAX);
+    }
+
+    #[test]
     fn can_leave_no_trace_for_missing_map_removes() {
         let mut mutable = MutableDatatype::new(
             new_attribute!(DataType::Map),
@@ -335,7 +370,7 @@ mod tests_mutable_datatype {
         mutable
             .execute_local_operation(Operation::new_map_put(
                 "key".into(),
-                b"null".as_slice().into(),
+                b"null".as_slice().try_into().unwrap(),
             ))
             .unwrap();
         let pending = mutable.tx_record.pending.clone();
@@ -355,7 +390,7 @@ mod tests_mutable_datatype {
         mutable.end_transaction(None, true).unwrap();
         let tombstone = mutable
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         let id = mutable.op_id.clone();
         mutable
@@ -365,7 +400,7 @@ mod tests_mutable_datatype {
         assert_eq!(
             mutable
                 .crdt
-                .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                 .unwrap(),
             tombstone
         );
@@ -380,11 +415,14 @@ mod tests_mutable_datatype {
             Default::default(),
         );
         mutable
-            .execute_local_operation(Operation::new_map_put("key".into(), b"1".as_slice().into()))
+            .execute_local_operation(Operation::new_map_put(
+                "key".into(),
+                b"1".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         let snapshot = mutable
             .crdt
-            .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+            .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
             .unwrap();
         let pending = mutable.tx_record.pending.clone();
         let id = mutable.op_id.clone();
@@ -396,7 +434,7 @@ mod tests_mutable_datatype {
         assert_eq!(
             mutable
                 .crdt
-                .serialize(snapshot_write_options(), SnapshotLimits::UNLIMITED)
+                .encode_snapshot(snapshot_write_options(), SnapshotLimits::UNLIMITED)
                 .unwrap(),
             snapshot
         );
@@ -421,23 +459,17 @@ mod tests_mutable_datatype {
         for (lamport, mut op, accepted) in [
             (
                 10,
-                Operation::new_map_put("key".into(), b"1".as_slice().into()),
+                Operation::new_map_put("key".into(), b"1".as_slice().try_into().unwrap()),
                 true,
             ),
             (
                 5,
-                Operation::new_map_put("key".into(), b"2".as_slice().into()),
-                true,
-            ),
-            // The backend validates JSON. A stale Put needs only the LWW check here.
-            (
-                4,
-                Operation::new_map_put("key".into(), b"{".as_slice().into()),
+                Operation::new_map_put("key".into(), b"2".as_slice().try_into().unwrap()),
                 true,
             ),
             (
                 10,
-                Operation::new_map_put("key".into(), b"3".as_slice().into()),
+                Operation::new_map_put("key".into(), b"3".as_slice().try_into().unwrap()),
                 false,
             ),
             (20, Operation::new_counter_increase(1), false),

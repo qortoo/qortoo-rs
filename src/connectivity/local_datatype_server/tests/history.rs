@@ -563,7 +563,7 @@ fn can_share_variable_value_across_writer_history_and_peer() {
     observed.sync().unwrap();
 
     let raw = br#" { "value" : 42 } "#;
-    assert_eq!(&*variable.set_raw(raw).unwrap(), b"null");
+    assert_eq!(&*variable.set(crate::QJson(raw)).unwrap(), b"null");
     let writer_value = variable
         .get_core()
         .read_crdt()
@@ -588,11 +588,23 @@ fn can_share_variable_value_across_writer_history_and_peer() {
             panic!("expected the accepted variable write");
         };
         assert_eq!(accepted.sseq, 1);
-        assert!(Arc::ptr_eq(&writer_value, &request_body.value));
-        assert!(Arc::ptr_eq(&writer_value, &accepted_body.value));
         assert!(Arc::ptr_eq(
-            &writer_value,
-            &server.synced.crdt.as_variable().unwrap().shared_value()
+            writer_value.as_shared(),
+            request_body.value.as_shared()
+        ));
+        assert!(Arc::ptr_eq(
+            writer_value.as_shared(),
+            accepted_body.value.as_shared()
+        ));
+        assert!(Arc::ptr_eq(
+            writer_value.as_shared(),
+            server
+                .synced
+                .crdt
+                .as_variable()
+                .unwrap()
+                .shared_value()
+                .as_shared()
         ));
     }
     observed.sync().unwrap();
@@ -602,6 +614,9 @@ fn can_share_variable_value_across_writer_history_and_peer() {
         .as_variable()
         .unwrap()
         .shared_value();
-    assert!(Arc::ptr_eq(&writer_value, &peer_value));
+    assert!(Arc::ptr_eq(
+        writer_value.as_shared(),
+        peer_value.as_shared()
+    ));
     assert_eq!(&*peer_value, raw);
 }

@@ -1,13 +1,13 @@
 use std::{cmp::Ordering, sync::Arc};
 
 use crate::{
-    DatatypeError,
+    DatatypeError, QValue,
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::{Operation, body::OperationBody},
     types::{timestamp::Timestamp, uid::Cuid},
 };
 
-type MapInput<'a> = (&'a Arc<str>, Option<&'a Arc<[u8]>>);
+type MapInput<'a> = (&'a Arc<str>, Option<&'a QValue>);
 
 /// Execution-time view of an operation and its complete precedence metadata.
 ///
@@ -18,7 +18,7 @@ type MapInput<'a> = (&'a Arc<str>, Option<&'a Arc<[u8]>>);
 /// carry Lamport zero, while modification operations must use positive values.
 pub(crate) struct OperationContext<'a> {
     operation: &'a Operation,
-    timestamp: Timestamp,
+    ts: Timestamp,
     pub(crate) sseq: Option<u64>,
 }
 
@@ -38,7 +38,7 @@ impl<'a> OperationContext<'a> {
         Ok(Self {
             operation,
             sseq,
-            timestamp: Timestamp::new(operation.lamport, cuid),
+            ts: Timestamp::new(operation.lamport, cuid),
         })
     }
 
@@ -55,7 +55,7 @@ impl<'a> OperationContext<'a> {
         }
     }
 
-    pub(crate) fn variable_input(&self) -> Result<&'a Arc<[u8]>, DatatypeError> {
+    pub(crate) fn variable_input(&self) -> Result<&'a QValue, DatatypeError> {
         match self.body() {
             OperationBody::VariableSet(body) => Ok(&body.value),
             _ => Err(
@@ -78,11 +78,11 @@ impl<'a> OperationContext<'a> {
     /// Equal timestamps require identical payload bytes and live/tombstone state.
     pub(crate) fn should_apply_lww(
         &self,
-        current_timestamp: &Timestamp,
+        current_ts: &Timestamp,
         current_value: Option<&[u8]>,
         incoming_value: Option<&[u8]>,
     ) -> Result<bool, DatatypeError> {
-        match self.timestamp.cmp(current_timestamp) {
+        match self.ts.cmp(current_ts) {
             Ordering::Greater => Ok(true),
             Ordering::Less => Ok(false),
             Ordering::Equal if current_value == incoming_value => Ok(false),
@@ -94,7 +94,7 @@ impl<'a> OperationContext<'a> {
     }
 
     pub(crate) fn timestamp(&self) -> &Timestamp {
-        &self.timestamp
+        &self.ts
     }
 }
 

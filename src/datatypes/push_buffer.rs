@@ -4,7 +4,8 @@ use crate::{
     DatatypeError,
     datatypes::option::DatatypeOption,
     errors::datatypes::{DatatypeErrorWithAction, InternalReason},
-    operations::transaction::Transaction,
+    operations::{Operation, transaction::Transaction},
+    types::uid::Cuid,
 };
 
 pub trait PushBuffer {
@@ -20,13 +21,27 @@ pub trait PushBuffer {
         cseq: u64,
         max_mem_size: u64,
     ) -> Result<(Vec<Arc<Transaction>>, u64), DatatypeError>;
-    /// Removes acknowledged transactions, preserving the last accepted sequence number.
-    fn deque(&mut self, upto_cseq: u64) -> Vec<Arc<Transaction>>;
+    /// Dequeues pushed transactions acknowledged by the server through `upto_cseq`.
+    /// Calls `on_delete` for each deletion with a known server sequence.
+    fn dequeue_pushed_transactions(
+        &mut self,
+        upto_cseq: u64,
+        pushed_sseqs: impl Iterator<Item = u64>,
+        on_delete: impl FnMut(&Cuid, &Operation, u64),
+    );
+}
+
+#[derive(Debug)]
+struct BufferedTransaction {
+    tx: Arc<Transaction>,
+    size: u64,
 }
 
 #[derive(Debug)]
 pub struct MemoryPushBuffer {
-    transaction: VecDeque<Arc<Transaction>>,
+    transactions: VecDeque<BufferedTransaction>,
+    // Sparse, in cseq order. Each position refers to the immutable buffered transaction.
+    deletions: VecDeque<(u64, Box<[usize]>)>,
     pub mem_size: u64,
     pub option: Arc<DatatypeOption>,
     /// First buffered cseq, or zero when no transactions remain.
@@ -38,7 +53,8 @@ pub struct MemoryPushBuffer {
 impl MemoryPushBuffer {
     pub fn new(option: Arc<DatatypeOption>) -> Self {
         Self {
-            transaction: VecDeque::new(),
+            transactions: VecDeque::new(),
+            deletions: VecDeque::new(),
             option,
             mem_size: 0u64,
             first_cseq: 0u64,
@@ -47,22 +63,13 @@ impl MemoryPushBuffer {
     }
 
     pub(crate) fn is_empty(&self) -> bool {
-        self.transaction.is_empty()
+        self.transactions.is_empty()
     }
 
     /// Returns an iterator over the transactions in the push buffer.
     #[cfg(test)]
     pub fn iter(&self) -> impl Iterator<Item = &Arc<Transaction>> {
-        self.transaction.iter()
-    }
-
-    fn need_to_deque(tx: Option<&Arc<Transaction>>, cseq: u64) -> bool {
-        if let Some(tx) = tx {
-            if tx.cseq <= cseq {
-                return true;
-            }
-        }
-        false
+        self.transactions.iter().map(|entry| &entry.tx)
     }
 }
 
@@ -71,15 +78,22 @@ impl PushBuffer for MemoryPushBuffer {
         if self.last_cseq != 0 && self.last_cseq + 1 != tx.cseq {
             return Err(InternalReason::NonSequentialCseq.mapping());
         }
-        if self.mem_size + tx.size() > self.option.max_mem_size_of_push_buffer {
+        let mut delete_positions = Vec::new();
+        let size = tx.size_with_deletions(|index| delete_positions.push(index));
+        if self.mem_size + size > self.option.max_mem_size_of_push_buffer {
             return Err(DatatypeError::PushBufferExceededMaxMemSize.mapping());
         }
         if self.first_cseq == 0 {
             self.first_cseq = tx.cseq;
         }
         self.last_cseq = tx.cseq;
-        self.mem_size += tx.size();
-        self.transaction.push_back(tx);
+        if !delete_positions.is_empty() {
+            self.deletions
+                .push_back((tx.cseq, delete_positions.into_boxed_slice()));
+        }
+        self.mem_size += size;
+        self.transactions
+            .push_back(BufferedTransaction { tx, size });
         Ok(())
     }
 
@@ -95,47 +109,59 @@ impl PushBuffer for MemoryPushBuffer {
 
         let mut total_size: u64 = 0;
         let index = (cseq - self.first_cseq) as usize;
-        if self.transaction.len() <= index {
+        if self.transactions.len() <= index {
             return Ok((popped, total_size));
         }
 
-        for tx in self.transaction.range(index..) {
-            let size = tx.size();
+        for entry in self.transactions.range(index..) {
+            let size = entry.size;
             if !popped.is_empty() && size > max_mem_size.saturating_sub(total_size) {
                 break;
             }
             total_size += size;
-            popped.push(tx.clone());
+            popped.push(entry.tx.clone());
         }
         Ok((popped, total_size))
     }
 
-    fn deque(&mut self, upto_cseq: u64) -> Vec<Arc<Transaction>> {
-        let mut ret = Vec::new();
-        if upto_cseq < self.first_cseq {
-            return ret;
-        }
-        if upto_cseq > self.last_cseq {
-            ret = self.transaction.drain(..).collect();
-            self.mem_size = 0;
-            self.first_cseq = 0;
-            return ret;
-        }
-        loop {
-            if !Self::need_to_deque(self.transaction.front(), upto_cseq) {
-                break;
-            }
-            let tx = self.transaction.pop_front().unwrap();
-            self.mem_size -= tx.size();
-            ret.push(tx);
+    fn dequeue_pushed_transactions(
+        &mut self,
+        upto_cseq: u64,
+        mut pushed_sseqs: impl Iterator<Item = u64>,
+        mut on_delete: impl FnMut(&Cuid, &Operation, u64),
+    ) {
+        // Process only acknowledged transactions in cseq order.
+        while self
+            .transactions
+            .front()
+            .is_some_and(|entry| entry.tx.cseq <= upto_cseq)
+        {
+            // Remove the transaction and deduct its cached size.
+            let BufferedTransaction { tx, size } = self.transactions.pop_front().unwrap();
+            self.mem_size -= size;
 
-            self.first_cseq = if let Some(front) = self.transaction.front() {
-                front.cseq
-            } else {
-                0
+            // Check whether any buffered deletions remain.
+            let Some(&(next_delete, _)) = self.deletions.front() else {
+                continue;
             };
+
+            // Keep sseqs aligned by consuming one even for writes preceding a deletion.
+            // Snapshots provide no per-transaction sseqs.
+            let sseq = pushed_sseqs.next();
+
+            // Invoke the callback only for deletions with a known sseq.
+            if tx.cseq == next_delete {
+                let (_, delete_positions) = self.deletions.pop_front().unwrap();
+                if let Some(sseq) = sseq {
+                    for &index in &delete_positions {
+                        on_delete(&tx.cuid, &tx.operations[index], sseq);
+                    }
+                }
+            }
         }
-        ret
+
+        // Track the first remaining cseq, or zero if the buffer is empty.
+        self.first_cseq = self.transactions.front().map_or(0, |entry| entry.tx.cseq);
     }
 }
 
@@ -147,7 +173,7 @@ impl Display for MemoryPushBuffer {
             self.mem_size,
             self.first_cseq,
             self.last_cseq,
-            self.transaction.len(),
+            self.transactions.len(),
         )
     }
 }
@@ -164,7 +190,7 @@ mod tests_push_buffer {
             option::DatatypeOption,
             push_buffer::{MemoryPushBuffer, PushBuffer},
         },
-        operations::transaction::Transaction,
+        operations::{Operation, body::OperationBody, transaction::Transaction},
         types::operation_id::OperationId,
     };
 
@@ -221,7 +247,7 @@ mod tests_push_buffer {
 
     #[test]
     #[instrument]
-    fn can_get_after_and_deque_from_push_buffer() {
+    fn can_send_and_acknowledge_a_prefix_of_the_push_buffer() {
         const MAX_PUSH_SIZE: u64 = 1_000_000;
 
         let option = Arc::new(DatatypeOption::default());
@@ -261,10 +287,13 @@ mod tests_push_buffer {
         assert_eq!(push_transactions.len(), 0);
         assert_eq!(push_tx_size, 0);
 
-        assert_eq!(50, push_buffer.deque(50).len());
+        push_buffer.dequeue_pushed_transactions(50, std::iter::empty(), |_, _, _| unreachable!());
+        assert_eq!(push_buffer.iter().count(), 50);
         info!("push_buffer: {push_buffer}");
-        assert_eq!(0, push_buffer.deque(0).len());
-        assert_eq!(50, push_buffer.deque(101).len());
+        push_buffer.dequeue_pushed_transactions(0, std::iter::empty(), |_, _, _| unreachable!());
+        assert_eq!(push_buffer.iter().count(), 50);
+        push_buffer.dequeue_pushed_transactions(101, std::iter::empty(), |_, _, _| unreachable!());
+        assert_eq!(push_buffer.iter().count(), 0);
         info!("push_buffer: {push_buffer}");
 
         assert_eq!(push_buffer.mem_size, 0);
@@ -276,5 +305,78 @@ mod tests_push_buffer {
         assert!(push_buffer.enqueue(next).is_ok());
         assert_eq!(push_buffer.first_cseq, 101);
         assert_eq!(push_buffer.last_cseq, 101);
+    }
+
+    #[test]
+    fn can_pair_sparse_deletions_with_history_across_retries_and_partial_acknowledgements() {
+        let writer = OperationId::new().cuid;
+        let mut buffer = MemoryPushBuffer::new(Arc::new(DatatypeOption::default()));
+        for cseq in 1..=4 {
+            let mut tx = Transaction::new(&writer, cseq);
+            for key in ["a", "b"] {
+                tx.push_operation(Operation::new_map_put(
+                    key.into(),
+                    b"1".as_slice().try_into().unwrap(),
+                ));
+                if cseq % 2 == 0 {
+                    tx.push_operation(Operation::new_map_remove(key.into()));
+                }
+            }
+            buffer.enqueue(Arc::new(tx)).unwrap();
+        }
+        assert_eq!(buffer.deletions.len(), 2);
+        for _ in 0..2 {
+            let (sent, size) = buffer.get_pushing_transactions(1, u64::MAX).unwrap();
+            assert_eq!(sent.len(), 4);
+            assert_eq!(size, sent.iter().map(|tx| tx.size()).sum::<u64>());
+        }
+        let mut seen = Vec::new();
+        let mut record = |cuid: &_, op: &Operation, sseq| {
+            assert_eq!(cuid, &writer);
+            let OperationBody::MapRemove(body) = &op.body else {
+                panic!("expected a Map removal");
+            };
+            seen.push((body.key.to_string(), sseq));
+        };
+        buffer.dequeue_pushed_transactions(2, [3, 5].into_iter(), &mut record);
+        buffer.dequeue_pushed_transactions(2, std::iter::empty(), |_, _, _| unreachable!());
+        assert_eq!(buffer.deletions.len(), 1);
+        assert_eq!(
+            buffer.mem_size,
+            buffer.iter().map(|tx| tx.size()).sum::<u64>()
+        );
+        buffer.dequeue_pushed_transactions(4, [6, 9].into_iter(), record);
+        assert_eq!(
+            seen,
+            [
+                ("a".into(), 5),
+                ("b".into(), 5),
+                ("a".into(), 9),
+                ("b".into(), 9)
+            ]
+        );
+        assert!(buffer.deletions.is_empty());
+        assert_eq!(buffer.mem_size, 0);
+    }
+
+    #[test]
+    fn can_discard_snapshot_deletions_without_approving_or_retaining_them() {
+        let writer = OperationId::new().cuid;
+        let mut tx = Transaction::new(&writer, 1);
+        tx.push_operation(Operation::new_map_remove("a".into()));
+        let mut buffer = MemoryPushBuffer::new(Arc::new(DatatypeOption::new(0)));
+        buffer.enqueue(Arc::new(tx)).unwrap();
+        let mut rejected = Transaction::new(&writer, 2);
+        rejected.push_operation(Operation::new_map_remove("b".into()));
+        rejected.set_tag(Some(
+            "x".repeat(buffer.option.max_mem_size_of_push_buffer as usize),
+        ));
+        assert!(matches!(
+            buffer.enqueue(Arc::new(rejected)).unwrap_err().error,
+            DatatypeError::PushBufferExceededMaxMemSize
+        ));
+        buffer.dequeue_pushed_transactions(1, std::iter::empty(), |_, _, _| unreachable!());
+        assert!(buffer.deletions.is_empty());
+        assert!(buffer.is_empty());
     }
 }

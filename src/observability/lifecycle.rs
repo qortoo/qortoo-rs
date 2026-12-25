@@ -74,12 +74,12 @@ impl Installed {
         #[cfg(feature = "observability-trace")]
         let mut result = Ok(());
         #[cfg(feature = "observability-trace")]
-        if let Some(provider) = self.tracer_provider {
-            if let Err(e) = provider.shutdown_with_timeout(timeout) {
-                result = Err(ObservabilityError::Exporter(msg::tracer_shutdown_failed(
-                    &e,
-                )));
-            }
+        if let Some(provider) = self.tracer_provider
+            && let Err(e) = provider.shutdown_with_timeout(timeout)
+        {
+            result = Err(ObservabilityError::Exporter(msg::tracer_shutdown_failed(
+                &e,
+            )));
         }
         if let Some(runtime) = self.runtime {
             runtime.shutdown_timeout(timeout);

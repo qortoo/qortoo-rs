@@ -21,14 +21,12 @@ Before starting work, read and follow `qortoo-harness/policies/shared-convention
 
 ## Rust Toolchain
 - **Edition**: 2024
-- **Minimum Rust version**: 1.87.0
+- **Minimum Rust version**: 1.92.0
 - **Nightly required** for `rustfmt` (used in `make lint`)
 
 ## Build, Test, and Development Commands
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full command reference — it runs with
-only `cargo`, `make`, and `git`, no agent or plugin required. `make doc` has an
-agent-only variant, `/qortoo-rust:doc-generate`, that adds a missing-doc report.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full command reference — it runs with only `cargo`, `make`, and `git`, no agent or plugin required. `make doc` has an agent-only variant, `/qortoo-rust:doc-generate`, that adds a missing-doc report.
 
 ## Architecture
 
@@ -54,16 +52,10 @@ See [`CONTRIBUTING.md`](CONTRIBUTING.md#coding-style).
 
 ## Error Messages
 
-When adding or changing a returned error, follow the
-[message catalog rules](docs/error-handling.md#message-catalog-rules). Keep product-authored
-wording in the appropriate inline module of `src/errors/messages.rs`, shared by core and
-FFI. Structural changes must preserve output; verify complete messages with independent
-expected strings. Error types, numeric codes, and recovery policy remain outside the catalog.
+When adding or changing a returned error, follow the [message catalog rules](docs/error-handling.md#message-catalog-rules). Keep product-authored wording in the appropriate inline module of `src/errors/messages.rs`, shared by core and FFI. Structural changes must preserve output; verify complete messages with independent expected strings. Error types, numeric codes, and recovery policy remain outside the catalog.
 
 ## Testing Guidelines
-- Name test functions `can_<behavior>` (e.g. `can_reject_a_null_collection`), describing the
-  behavior being proven rather than the code path under test — consistent across unit and
-  integration tests in this repo.
+- Name test functions `can_<behavior>` (e.g. `can_reject_a_null_collection`), describing the behavior being proven rather than the code path under test — consistent across unit and integration tests in this repo.
 - Use `cargo test` for unit/integration tests; async tests use `#[tokio::test(flavor = "multi_thread", worker_threads = N)]`.
 - Test macros: `get_test_collection_name!()`, `get_test_func_name!()` for unique names; `new_attribute!(DataType::Counter)` and `new_client_common!()` for unit-level construction.
 - Parametric tests use `rstest`; polling assertions use `awaitility`.
@@ -75,10 +67,7 @@ expected strings. Error types, numeric codes, and recovery policy remain outside
 
 ## Naming Validation
 
-Collection names and datatype keys follow different rules, and both lengths are measured in
-bytes. [`docs/client-and-datatype-builder.md`](docs/client-and-datatype-builder.md) owns those
-rules, with accepted and rejected examples and the point each one is checked. Do not restate
-them here or in another document.
+Collection names and datatype keys follow different rules, and both lengths are measured in bytes. [`docs/client-and-datatype-builder.md`](docs/client-and-datatype-builder.md) owns those rules, with accepted and rejected examples and the point each one is checked. Do not restate them here or in another document.
 
 Use `/qortoo-rust:doc-review` to check all docs for staleness and missing coverage. Use `/qortoo-shared:doc-new <concept>` to scaffold a new concept document. See [`docs/README.md`](docs/README.md) for the full documentation index.
 

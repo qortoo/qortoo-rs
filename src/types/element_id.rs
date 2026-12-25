@@ -4,24 +4,28 @@ use crate::types::timestamp::Timestamp;
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub(crate) struct ElementId {
-    timestamp: Timestamp,
-    delimiter: u32,
+    ts: Timestamp,
+    /// Zero-based position within the insertion that created this element.
+    ordinal: u32,
 }
 
 impl ElementId {
-    pub(crate) fn new(timestamp: &Timestamp, delimiter: u32) -> Self {
+    /// Logical payload bytes for Lamport, CUID and ordinal.
+    pub(crate) const LOGICAL_BYTES: u64 = Timestamp::LOGICAL_BYTES + size_of::<u32>() as u64;
+
+    pub(crate) fn new(ts: &Timestamp, ordinal: u32) -> Self {
         Self {
-            timestamp: timestamp.clone(),
-            delimiter,
+            ts: ts.clone(),
+            ordinal,
         }
     }
 
     pub(crate) fn timestamp(&self) -> &Timestamp {
-        &self.timestamp
+        &self.ts
     }
 
-    pub(crate) fn delimiter(&self) -> u32 {
-        self.delimiter
+    pub(crate) fn ordinal(&self) -> u32 {
+        self.ordinal
     }
 }
 
@@ -36,9 +40,9 @@ impl Display for ElementId {
         write!(
             f,
             "[{}:{}:{}]",
-            self.timestamp.lamport(),
-            self.timestamp.cuid(),
-            self.delimiter
+            self.timestamp().lamport(),
+            self.timestamp().cuid(),
+            self.ordinal()
         )
     }
 }
@@ -56,39 +60,39 @@ mod tests_element_id {
 
     #[test]
     fn can_create_an_element_id() {
-        let timestamp = new_timestamp(1, "0000000000000001");
-        let element_id = ElementId::new(&timestamp, 2);
+        let ts = new_timestamp(1, "0000000000000001");
+        let element_id = ElementId::new(&ts, 2);
 
-        assert_eq!(element_id.timestamp(), &timestamp);
-        assert_eq!(element_id.delimiter(), 2);
+        assert_eq!(element_id.timestamp(), &ts);
+        assert_eq!(element_id.ordinal(), 2);
     }
 
     #[test]
     fn can_compare_exact_element_identity() {
-        let timestamp = new_timestamp(1, "0000000000000001");
-        let first = ElementId::new(&timestamp, 1);
-        let second = ElementId::new(&timestamp, 2);
+        let ts = new_timestamp(1, "0000000000000001");
+        let first = ElementId::new(&ts, 1);
+        let second = ElementId::new(&ts, 2);
 
         assert_ne!(first, second);
     }
 
     #[test]
     fn can_hash_exact_element_identity() {
-        let timestamp = new_timestamp(1, "0000000000000001");
-        let first = ElementId::new(&timestamp, 1);
-        let second = ElementId::new(&timestamp, 2);
+        let ts = new_timestamp(1, "0000000000000001");
+        let first = ElementId::new(&ts, 1);
+        let second = ElementId::new(&ts, 2);
         let element_ids = HashSet::from([first, second]);
 
         assert_eq!(element_ids.len(), 2);
     }
 
     #[test]
-    fn can_order_element_ids_by_timestamp_then_delimiter() {
-        let earlier = new_timestamp(1, "0000000000000001");
-        let later = new_timestamp(2, "0000000000000001");
+    fn can_order_element_ids_by_timestamp_then_ordinal() {
+        let earlier_ts = new_timestamp(1, "0000000000000001");
+        let later_ts = new_timestamp(2, "0000000000000001");
 
-        assert!(ElementId::new(&earlier, u32::MAX) < ElementId::new(&later, 0));
-        assert!(ElementId::new(&earlier, 1) < ElementId::new(&earlier, 2));
+        assert!(ElementId::new(&earlier_ts, u32::MAX) < ElementId::new(&later_ts, 0));
+        assert!(ElementId::new(&earlier_ts, 1) < ElementId::new(&earlier_ts, 2));
     }
 
     #[test]

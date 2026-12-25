@@ -1,26 +1,16 @@
 # Qortoo rust SDK
 
-[![codecov](https://codecov.io/gh/qortoo/qortoo-rs/branch/main/graph/badge.svg)](https://codecov.io/gh/qortoo/qortoo-rs)
-[![CI](https://github.com/qortoo/qortoo-rs/actions/workflows/build-test-coverage.yml/badge.svg)](https://github.com/qortoo/qortoo-rs/actions/workflows/build-test-coverage.yml)
-[![GitHub commit activity](https://img.shields.io/github/commit-activity/w/qortoo/qortoo-rs)](https://github.com/qortoo/qortoo-rs/graphs/commit-activity)
-[![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/qortoo/qortoo-rs/build-test-coverage.yml)](https://github.com/qortoo/qortoo-rs/actions/workflows/build-test-coverage.yml)
+[![codecov](https://codecov.io/gh/qortoo/qortoo-rs/branch/main/graph/badge.svg)](https://codecov.io/gh/qortoo/qortoo-rs) [![CI](https://github.com/qortoo/qortoo-rs/actions/workflows/build-test-coverage.yml/badge.svg)](https://github.com/qortoo/qortoo-rs/actions/workflows/build-test-coverage.yml) [![GitHub commit activity](https://img.shields.io/github/commit-activity/w/qortoo/qortoo-rs)](https://github.com/qortoo/qortoo-rs/graphs/commit-activity) [![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/qortoo/qortoo-rs/build-test-coverage.yml)](https://github.com/qortoo/qortoo-rs/actions/workflows/build-test-coverage.yml)
 
-Qortoo is a Rust SDK for conflict-free replicated datatypes (CRDTs) with atomic
-transactions and a pluggable connectivity trait for synchronization. This is a pre-release
-crate (`0.1.0`, not yet published to crates.io) consumed by pinning a commit as a git or path
-dependency; `qortoo-go`'s CI does exactly this.
+Qortoo is a Rust SDK for conflict-free replicated datatypes (CRDTs) with atomic transactions and a pluggable connectivity trait for synchronization. This is a pre-release crate (`0.1.0`, not yet published to crates.io) consumed by pinning a commit as a git or path dependency; `qortoo-go`'s CI does exactly this.
 
 ## Features
 
-- **CRDT Datatypes**: [`Counter`](docs/counter.md), [`Variable`](docs/variable.md)
-  for a JSON value, and [`Map`](docs/map.md) for independently updated JSON values by key
+- **CRDT Datatypes**: [`Counter`](docs/counter.md), [`Variable`](docs/variable.md) for a JSON value, [`Map`](docs/map.md) for JSON values by key, and [`List`](docs/list.md) for ordered JSON elements
 - **Transaction Support**: Atomic transactions with automatic rollback on failure
 - **Read-Only Mode**: Create read-only datatypes for observation without modification
 - **Event Loop System**: Priority-based event processing with graceful shutdown
-- **Connectivity Abstraction**: A `Connectivity` trait for synchronization backends. The two
-  bundled backends are in-process only — the default backend answers a single client and shares
-  nothing, and the local backend simulates a server for clients sharing one process (see
-  [`docs/connectivity.md`](docs/connectivity.md)); nothing ships yet for syncing across a network.
+- **Connectivity Abstraction**: A `Connectivity` trait for synchronization backends. The two bundled backends are in-process only — the default backend answers a single client and shares nothing, and the local backend simulates a server for clients sharing one process (see [`docs/connectivity.md`](docs/connectivity.md)); nothing ships yet for syncing across a network.
 - **Push Buffer Management**: Memory-managed operation buffering with configurable limits
 - **Checkpoint Tracking**: Sequence synchronization for distributed state
 - **Enhanced Error Handling**: Structured stack traces with typed error codes for better debugging
@@ -29,9 +19,7 @@ dependency; `qortoo-go`'s CI does exactly this.
 
 ## Requirements
 
-- Edition 2024, with a declared minimum of Rust `1.87.0` (`rust-version` in `Cargo.toml`). CI
-  builds and tests only against `1.97.1`; earlier toolchains down to the declared minimum are
-  not built in CI and are not verified to work.
+- The SDK uses Rust 2024 and requires Rust `1.92.0` or newer. CI checks the minimum version and runs the full test suite with `1.97.1`. Some [development dependencies](CONTRIBUTING.md#prerequisites) require a newer compiler than the SDK.
 
 ## Quick Start
 
@@ -82,7 +70,8 @@ let observed = reader
     .unwrap();
 observed.sync().unwrap();
 
-assert_eq!(observed.get::<String>("theme").unwrap().as_deref(), Some("dark"));
+let theme = observed.get("theme").unwrap();
+assert_eq!(theme.deserialize::<String>().unwrap(), "dark");
 assert!(observed.put("theme", "light").is_err());
 ```
 
@@ -98,21 +87,11 @@ assert!(observed.put("theme", "light").is_err());
 | `observability-metrics` | Enables opt-in process-global metrics export through Prometheus |
 | `observability` | Umbrella enabling both managed exporter features |
 
-Snapshot capabilities are additive. `snapshot-bitcode` and `snapshot-zstd` are enabled
-by default; the default writer uses native bitcode followed by Zstd level 1.
-Enable `snapshot-postcard` to read or write Postcard payloads. At least one of
-`snapshot-bitcode` or `snapshot-postcard` must be enabled; builds with neither codec
-are rejected at compile time. When using `--no-default-features`, select a codec explicitly.
-Writer option variants exist only for enabled features, so unsupported choices cannot be
-constructed. `SnapshotWriteOptions::default()` and `LocalConnectivity::new_arc()` require
-both `snapshot-bitcode` and `snapshot-zstd`; reduced-feature builds use the infallible
-`LocalConnectivity::new_arc_with_snapshot_options(options)` constructor. Readers accept any
-enabled codec regardless of the writer policy. There is no automatic fallback.
+Snapshot capabilities are additive. `snapshot-bitcode` and `snapshot-zstd` are enabled by default; the default writer uses native bitcode followed by Zstd level 1. Enable `snapshot-postcard` to read or write Postcard payloads. At least one of `snapshot-bitcode` or `snapshot-postcard` must be enabled; builds with neither codec are rejected at compile time. When using `--no-default-features`, select a codec explicitly.
 
-`ClientBuilder::with_snapshot_decode_limits` configures independent inclusive input, raw
-payload, and Map entry caps. Defaults are 129 MiB of complete input, 128 MiB of raw payload,
-and 1,000,000 Map entries including tombstones. These limits do not bound peak heap usage.
-See [Connectivity](docs/connectivity.md) for the snapshot format and failure behavior.
+Writer option variants exist only for enabled features, so unsupported choices cannot be constructed. `SnapshotWriteOptions::default()` and `LocalConnectivity::new_arc()` require both `snapshot-bitcode` and `snapshot-zstd`; reduced-feature builds use the infallible `LocalConnectivity::new_arc_with_snapshot_options(options)` constructor. Readers accept any enabled codec regardless of the writer policy. There is no automatic fallback.
+
+`ClientBuilder::with_snapshot_decode_limits` configures independent inclusive input, raw payload, and Map entry caps. Defaults are 129 MiB of complete input, 128 MiB of raw payload, and 1,000,000 Map entries including tombstones. These limits do not bound peak heap usage. See [Connectivity](docs/connectivity.md) for the snapshot format and failure behavior.
 
 ## Observability
 
@@ -138,11 +117,8 @@ See [`docs/observability.md`](docs/observability.md) for the full reference.
 
 ## Documentation
 
-[`docs/README.md`](docs/README.md) indexes every concept document by reading path — first use,
-how a datatype works, and operating it. `cargo doc --no-deps --open` generates the API
-reference from source.
+[`docs/README.md`](docs/README.md) indexes every concept document by reading path — first use, how a datatype works, and operating it. `cargo doc --no-deps --open` generates the API reference from source.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full build, test, lint, coverage, and
-documentation procedure — runnable with only `cargo`, `make`, and `git`.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the full build, test, lint, coverage, and documentation procedure — runnable with only `cargo`, `make`, and `git`.

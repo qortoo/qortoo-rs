@@ -69,12 +69,8 @@ impl WiredDatatype {
     }
 
     pub fn push_if_needed(&self) -> bool {
-        if !self.core.attr.client_common.connectivity.is_realtime()
-            || !self.core.mutable.read().need_push()
-        {
-            return false;
-        }
-        true
+        self.core.attr.client_common.connectivity.is_realtime()
+            && self.core.mutable.read().need_push()
     }
 
     pub fn handle_error(&self, err: DatatypeError, recovery: RecoveryAction) {
@@ -231,7 +227,7 @@ impl MutableDatatype {
         ppp.transactions = transactions;
         ppp.checkpointing(&self.checkpoint);
         ppp.has_more = ppp.checkpoint.cseq < self.push_buffer.last_cseq;
-        ppp.sseq_gc_safe = self.sseq_gc_safe;
+        ppp.sseq_gc_safe = self.sseq_gc_ack;
         Ok(ppp)
     }
 
@@ -404,7 +400,10 @@ mod tests_wired {
             .core
             .mutable
             .write()
-            .execute_local_operation(Operation::new_map_put("k".into(), b"1".as_slice().into()))
+            .execute_local_operation(Operation::new_map_put(
+                "k".into(),
+                b"1".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         let (ready, received) = mpsc::channel();
         interceptor.set_after_pull(move |pull| {
@@ -435,7 +434,8 @@ mod tests_wired {
         let (response_ready_tx, response_ready_rx) = mpsc::channel();
         interceptor.set_after_pull(move |pull| {
             let remote_cuid = Cuid::try_from("0000000000000001").unwrap();
-            let mut operation = Operation::new_variable_set(b"\"remote\"".as_slice().into());
+            let mut operation =
+                Operation::new_variable_set(b"\"remote\"".as_slice().try_into().unwrap());
             operation.set_lamport(2);
             let mut transaction = Transaction::new(&remote_cuid, 1);
             transaction.sseq = 1;
@@ -452,7 +452,9 @@ mod tests_wired {
             .core
             .mutable
             .write()
-            .execute_local_operation(Operation::new_variable_set(b"\"local\"".as_slice().into()))
+            .execute_local_operation(Operation::new_variable_set(
+                b"\"local\"".as_slice().try_into().unwrap(),
+            ))
             .unwrap();
         let (finished_tx, finished_rx) = mpsc::channel();
 

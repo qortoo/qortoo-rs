@@ -200,10 +200,10 @@ impl QortooLogLayer {
     {
         if let Some(span) = ctx.lookup_current() {
             for span in span.scope() {
-                if let Some(visitor) = span.extensions().get::<LogContextVisitor>() {
-                    if !current_visitor.merge(visitor) {
-                        return;
-                    }
+                if let Some(visitor) = span.extensions().get::<LogContextVisitor>()
+                    && !current_visitor.merge(visitor)
+                {
+                    return;
                 }
             }
         }

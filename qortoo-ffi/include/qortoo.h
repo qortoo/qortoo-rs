@@ -73,8 +73,9 @@
  * - 2: Map handles, raw JSON operations, and transactions.
  * - 3: JSON reads through the shared datatype handle.
  * - 4: Whole-datatype deletion through `qortoo_datatype_destroy`.
+ * - 5: List handles, single and batch raw JSON operations, and transactions.
  */
-#define QORTOO_ABI_VERSION_MINOR 4
+#define QORTOO_ABI_VERSION_MINOR 5
 
 /**
  * Opaque handle to a `qortoo::Client`.
@@ -96,6 +97,12 @@ typedef struct QortooCounter QortooCounter;
  * the concrete handle, which is what `qortoo_<type>_free` releases.
  */
 typedef struct QortooDatatype QortooDatatype;
+
+/**
+ * Opaque handle to a `qortoo::List`. Cheap to clone on the Rust side; every handle
+ * shares the same underlying datatype.
+ */
+typedef struct QortooList QortooList;
 
 /**
  * Opaque handle to a `qortoo::LocalConnectivity`. The same handle may be passed to
@@ -206,6 +213,25 @@ typedef struct QortooOwnedBytes {
    */
   uintptr_t len;
 } QortooOwnedBytes;
+
+/**
+ * Required transaction body. Receives a transaction-scoped list (owned by Rust — do NOT
+ * free) and the userdata given to `qortoo_list_transaction`. Return 0 to commit,
+ * non-zero to roll back.
+ */
+typedef int32_t (*QortooListTxCallback)(struct QortooList *tx_list, uintptr_t userdata);
+
+/**
+ * Caller-owned batch of raw JSON values in list order. The `count` entries in
+ * `lengths` partition `bytes` into consecutive byte slices, without separators. On error
+ * both pointers are null and both sizes are zero. Release the entire batch
+ * once with qortoo_owned_batch_free. Never free its fields separately.
+ */
+typedef struct QortooOwnedBatch {
+  struct QortooOwnedBytes bytes;
+  uintptr_t *lengths;
+  uintptr_t count;
+} QortooOwnedBatch;
 
 /**
  * Transaction body. Receives a transaction-scoped map (owned by Rust — do NOT
@@ -439,8 +465,8 @@ uint64_t qortoo_datatype_get_synced_client_version(const struct QortooDatatype *
 
 /**
  * Writes the current local value as UTF-8 JSON to `value_out` without synchronizing.
- * Counter returns an integer, Variable its stored JSON value, and Map an object
- * with its live entries. Object key order and original JSON formatting are unspecified.
+ * Counter returns an integer, Variable its stored JSON value, Map an object
+ * with its live entries, and List an array of live elements. Object key order and original JSON formatting are unspecified.
  * Release the output once with `qortoo_owned_bytes_free`.
  *
  * On error the output stays `{NULL, 0}`. A null `datatype` or `value_out` yields
@@ -495,6 +521,179 @@ void qortoo_datatype_set_handler(const struct QortooDatatype *datatype,
  * Removes the handler at `priority`. Returns true if one was removed.
  */
 bool qortoo_datatype_unset_handler(const struct QortooDatatype *datatype, uintptr_t priority);
+
+/**
+ * Builds a list in `Creating` state (writable). `options` may be null.
+ * The handler `userdata_drop` (if provided) fires exactly once even on failure.
+ */
+struct QortooList *qortoo_list_create(const struct QortooClient *client,
+                                      const char *key,
+                                      const struct QortooDatatypeOptions *options,
+                                      struct QortooError *err_out);
+
+/**
+ * Builds a list in `Subscribing` state (read-only until synced). `options` may be null.
+ * The handler `userdata_drop` (if provided) fires exactly once even on failure.
+ */
+struct QortooList *qortoo_list_subscribe(const struct QortooClient *client,
+                                         const char *key,
+                                         const struct QortooDatatypeOptions *options,
+                                         struct QortooError *err_out);
+
+/**
+ * Builds a list in `SubscribingOrCreating` state (writable). `options` may be null.
+ * The handler `userdata_drop` (if provided) fires exactly once even on failure.
+ */
+struct QortooList *qortoo_list_subscribe_or_create(const struct QortooClient *client,
+                                                   const char *key,
+                                                   const struct QortooDatatypeOptions *options,
+                                                   struct QortooError *err_out);
+
+/**
+ * Releases this list handle; the underlying datatype lives on inside the client.
+ * Any shared handle obtained from `qortoo_list_as_datatype` dies with it.
+ */
+void qortoo_list_free(struct QortooList *list);
+
+/**
+ * Returns this list as the shared handle the `qortoo_datatype_*` entry points
+ * take — those cover synchronization, metadata, and handlers.
+ *
+ * The result borrows `list`: it is a pointer to a field of the list handle, valid
+ * for exactly as long as that handle. It is not a second handle and is never released
+ * on its own — `qortoo_list_free` releases the allocation exactly once, and this
+ * pointer dies with it.
+ */
+const struct QortooDatatype *qortoo_list_as_datatype(const struct QortooList *list);
+
+/**
+ * Returns the number of live elements, or zero for a null handle.
+ */
+uintptr_t qortoo_list_len(const struct QortooList *list);
+
+/**
+ * Executes `callback` atomically. The callback runs inline on the calling thread with a
+ * transaction-scoped list handle owned by Rust (do NOT free it, do NOT keep it
+ * after returning). A non-zero return rolls back every operation performed inside.
+ */
+void qortoo_list_transaction(const struct QortooList *list,
+                             const char *tag,
+                             QortooListTxCallback callback,
+                             uintptr_t userdata,
+                             struct QortooError *err_out);
+
+/**
+ * `qortoo_list_transaction` continuing the caller's trace.
+ *
+ * `traceparent`/`tracestate` carry the W3C trace context of the calling span (both
+ * nullable); the commit and any sync it triggers become children of that span.
+ *
+ * This is a separate entry point rather than an extension of
+ * `qortoo_list_transaction` so a caller that does not propagate context pays for
+ * none of it.
+ */
+void qortoo_list_transaction_with_context(const struct QortooList *list,
+                                          const char *tag,
+                                          const char *traceparent,
+                                          const char *tracestate,
+                                          QortooListTxCallback callback,
+                                          uintptr_t userdata,
+                                          struct QortooError *err_out);
+
+/**
+ * Releases an unchanged batch returned by this library. A zeroed batch is safe.
+ */
+void qortoo_owned_batch_free(struct QortooOwnedBatch batch);
+
+/**
+ * Inserts one UTF-8 JSON value at zero-based pos. The input is borrowed for this call.
+ */
+void qortoo_list_insert(const struct QortooList *list,
+                        uintptr_t pos,
+                        const uint8_t *data,
+                        uintptr_t len,
+                        struct QortooError *err_out);
+
+/**
+ * Inserts count values at zero-based pos in one operation. Supply non-null
+ * pointers to len concatenated bytes and count element lengths in bytes.
+ * Each slice must contain one UTF-8 JSON value. Both inputs are borrowed.
+ */
+void qortoo_list_insert_many(const struct QortooList *list,
+                             uintptr_t pos,
+                             const uint8_t *data,
+                             uintptr_t len,
+                             const uintptr_t *lengths,
+                             uintptr_t count,
+                             struct QortooError *err_out);
+
+/**
+ * Reads one element at zero-based pos.
+ * Release the returned value once with qortoo_owned_bytes_free.
+ * The required output is zeroed on error.
+ */
+void qortoo_list_get(const struct QortooList *list,
+                     uintptr_t pos,
+                     struct QortooOwnedBytes *value_out,
+                     struct QortooError *err_out);
+
+/**
+ * Reads count elements starting at zero-based pos.
+ * Release the returned values once with qortoo_owned_batch_free.
+ * The required output is zeroed on error.
+ */
+void qortoo_list_get_many(const struct QortooList *list,
+                          uintptr_t pos,
+                          uintptr_t count,
+                          struct QortooOwnedBatch *value_out,
+                          struct QortooError *err_out);
+
+/**
+ * Replaces one element at zero-based pos. Inputs follow qortoo_list_insert.
+ * Release the returned previous value once with qortoo_owned_bytes_free.
+ * The required output is zeroed on error.
+ */
+void qortoo_list_update(const struct QortooList *list,
+                        uintptr_t pos,
+                        const uint8_t *data,
+                        uintptr_t len,
+                        struct QortooOwnedBytes *previous_out,
+                        struct QortooError *err_out);
+
+/**
+ * Replaces count elements starting at zero-based pos. Inputs follow qortoo_list_insert_many.
+ * Release the returned previous values once with qortoo_owned_batch_free.
+ * The required output is zeroed on error.
+ */
+void qortoo_list_update_many(const struct QortooList *list,
+                             uintptr_t pos,
+                             const uint8_t *data,
+                             uintptr_t len,
+                             const uintptr_t *lengths,
+                             uintptr_t count,
+                             struct QortooOwnedBatch *previous_out,
+                             struct QortooError *err_out);
+
+/**
+ * Deletes one element at zero-based pos.
+ * Release the returned previous value once with qortoo_owned_bytes_free.
+ * The required output is zeroed on error.
+ */
+void qortoo_list_delete(const struct QortooList *list,
+                        uintptr_t pos,
+                        struct QortooOwnedBytes *previous_out,
+                        struct QortooError *err_out);
+
+/**
+ * Deletes count elements starting at zero-based pos.
+ * Release the returned previous values once with qortoo_owned_batch_free.
+ * The required output is zeroed on error.
+ */
+void qortoo_list_delete_many(const struct QortooList *list,
+                             uintptr_t pos,
+                             uintptr_t count,
+                             struct QortooOwnedBatch *previous_out,
+                             struct QortooError *err_out);
 
 /**
  * Creates an in-memory connectivity backend (realtime mode by default).
@@ -567,35 +766,35 @@ uintptr_t qortoo_map_len(const struct QortooMap *map);
  * `{NULL, 0}`. A stored JSON null returns the bytes `null`. Release returned
  * buffers with `qortoo_owned_bytes_free`.
  */
-void qortoo_map_put_raw(const struct QortooMap *map,
-                        const uint8_t *key,
-                        uintptr_t key_len,
-                        const uint8_t *data,
-                        uintptr_t len,
-                        struct QortooOwnedBytes *previous_out,
-                        struct QortooError *err_out);
+void qortoo_map_put(const struct QortooMap *map,
+                    const uint8_t *key,
+                    uintptr_t key_len,
+                    const uint8_t *data,
+                    uintptr_t len,
+                    struct QortooOwnedBytes *previous_out,
+                    struct QortooError *err_out);
 
 /**
  * Reads the local value into `value_out`. The key and output buffer follow the
- * same rules as `qortoo_map_put_raw`. A missing entry returns `{NULL, 0}`
+ * same rules as `qortoo_map_put`. A missing entry returns `{NULL, 0}`
  * with success.
  */
-void qortoo_map_get_raw(const struct QortooMap *map,
-                        const uint8_t *key,
-                        uintptr_t key_len,
-                        struct QortooOwnedBytes *value_out,
-                        struct QortooError *err_out);
+void qortoo_map_get(const struct QortooMap *map,
+                    const uint8_t *key,
+                    uintptr_t key_len,
+                    struct QortooOwnedBytes *value_out,
+                    struct QortooError *err_out);
 
 /**
  * Removes a live entry and writes its previous value to `previous_out`.
- * The key and output buffer follow the same rules as `qortoo_map_put_raw`.
+ * The key and output buffer follow the same rules as `qortoo_map_put`.
  * An absent entry returns `{NULL, 0}` with success.
  */
-void qortoo_map_remove_raw(const struct QortooMap *map,
-                           const uint8_t *key,
-                           uintptr_t key_len,
-                           struct QortooOwnedBytes *previous_out,
-                           struct QortooError *err_out);
+void qortoo_map_remove(const struct QortooMap *map,
+                       const uint8_t *key,
+                       uintptr_t key_len,
+                       struct QortooOwnedBytes *previous_out,
+                       struct QortooError *err_out);
 
 /**
  * Executes `callback` atomically. The callback runs inline on the calling thread with a
@@ -708,7 +907,7 @@ const struct QortooDatatype *qortoo_variable_as_datatype(const struct QortooVari
 /**
  * Sets the variable to the JSON value in `len` bytes at `data` — exactly one UTF-8
  * JSON value, stored verbatim (never reparsed or reordered; see
- * `qortoo_variable_get_raw`).
+ * `qortoo_variable_get`).
  *
  * On success `previous_out` receives the value the variable held just before this set
  * as a caller-owned buffer (`"null"` for the first set), to be released once with
@@ -718,11 +917,11 @@ const struct QortooDatatype *qortoo_variable_as_datatype(const struct QortooVari
  * Rejects a null `variable`/`data`/`previous_out` (`QORTOO_ERR_INVALID_ARGUMENT`) and
  * input that is not exactly one UTF-8 JSON value (code 214).
  */
-void qortoo_variable_set_raw(const struct QortooVariable *variable,
-                             const uint8_t *data,
-                             uintptr_t len,
-                             struct QortooOwnedBytes *previous_out,
-                             struct QortooError *err_out);
+void qortoo_variable_set(const struct QortooVariable *variable,
+                         const uint8_t *data,
+                         uintptr_t len,
+                         struct QortooOwnedBytes *previous_out,
+                         struct QortooError *err_out);
 
 /**
  * Writes the current value to `value_out` as a caller-owned buffer holding the stored
@@ -731,9 +930,9 @@ void qortoo_variable_set_raw(const struct QortooVariable *variable,
  *
  * Rejects a null `variable` or `value_out` (`QORTOO_ERR_INVALID_ARGUMENT`).
  */
-void qortoo_variable_get_raw(const struct QortooVariable *variable,
-                             struct QortooOwnedBytes *value_out,
-                             struct QortooError *err_out);
+void qortoo_variable_get(const struct QortooVariable *variable,
+                         struct QortooOwnedBytes *value_out,
+                         struct QortooError *err_out);
 
 /**
  * Executes `callback` atomically. The callback runs inline on the calling thread with a

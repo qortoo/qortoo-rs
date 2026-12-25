@@ -465,7 +465,7 @@ fn can_disable_a_map_after_a_partially_applied_remote_transaction() {
     let f = TestFixture::new(get_test_ids!());
     let source_client = f.client("source");
     let source = source_client.create_datatype(&f.key).build_map().unwrap();
-    source.put("removed", &1).unwrap();
+    source.put("removed", 1).unwrap();
     source.sync().unwrap();
 
     let client = f.client("subscriber");
@@ -488,13 +488,14 @@ fn can_disable_a_map_after_a_partially_applied_remote_transaction() {
         };
         let mut transaction_with_error = (**transaction).clone();
         // The same writer and Lamport time cannot both remove and recreate the key.
-        let mut conflicting = Operation::new_map_put("removed".into(), b"2".as_slice().into());
+        let mut conflicting =
+            Operation::new_map_put("removed".into(), b"2".as_slice().try_into().unwrap());
         conflicting.set_lamport(transaction.operations[0].lamport);
         transaction_with_error.push_operation(conflicting);
         *transaction = Arc::new(transaction_with_error);
 
         // This write commits after the request was sent and has never reached the server.
-        receiving_map.put("unsent", &true).unwrap();
+        receiving_map.put("unsent", true).unwrap();
         Ok(())
     });
     let result = map.sync();

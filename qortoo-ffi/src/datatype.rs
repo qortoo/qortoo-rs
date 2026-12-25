@@ -90,6 +90,7 @@ impl QortooDatatype {
             DatatypeSet::Counter(counter) => counter,
             DatatypeSet::Variable(variable) => variable,
             DatatypeSet::Map(map) => map,
+            DatatypeSet::List(list) => list,
         }
     }
 }
@@ -173,14 +174,14 @@ pub(crate) unsafe fn build_datatype<H: DatatypeHandle>(
                     builder =
                         builder.with_max_memory_size_of_push_buffer(opts.max_push_buffer_size);
                 }
-                if let Some(ctx) = handler_ctx.take() {
-                    if ctx.on_state_change.is_some() || ctx.on_error.is_some() {
-                        builder =
-                            builder.with_handler(opts.handler_priority, make_foreign_handler(ctx));
-                    }
-                    // No callbacks: ctx drops here and releases the userdata,
-                    // since Rust retains nothing that could fire it later.
+                if let Some(ctx) = handler_ctx.take()
+                    && (ctx.on_state_change.is_some() || ctx.on_error.is_some())
+                {
+                    builder =
+                        builder.with_handler(opts.handler_priority, make_foreign_handler(ctx));
                 }
+                // No callbacks: ctx drops here and releases the userdata,
+                // since Rust retains nothing that could fire it later.
             }
             match H::build(builder) {
                 Ok(inner) => Box::into_raw(Box::new(H::wrap(inner))),
@@ -263,7 +264,7 @@ unsafe fn boundary_err(err_out: *mut QortooError, message: &str) {
 }
 
 /// Reports a `DatatypeError` through `err_out`; success leaves `err_out` cleared.
-fn report_datatype_result(result: Result<(), DatatypeError>, err_out: *mut QortooError) {
+pub(crate) fn report_datatype_result(result: Result<(), DatatypeError>, err_out: *mut QortooError) {
     if let Err(e) = result {
         unsafe { set_err(err_out, e.code(), &e.to_string()) };
     }
@@ -335,8 +336,8 @@ pub unsafe extern "C" fn qortoo_datatype_get_synced_client_version(
 }
 
 /// Writes the current local value as UTF-8 JSON to `value_out` without synchronizing.
-/// Counter returns an integer, Variable its stored JSON value, and Map an object
-/// with its live entries. Object key order and original JSON formatting are unspecified.
+/// Counter returns an integer, Variable its stored JSON value, Map an object
+/// with its live entries, and List an array of live elements. Object key order and original JSON formatting are unspecified.
 /// Release the output once with `qortoo_owned_bytes_free`.
 ///
 /// On error the output stays `{NULL, 0}`. A null `datatype` or `value_out` yields

@@ -19,10 +19,6 @@ impl OperationBodyProperties for CounterIncreaseBody {
     fn size(&self) -> u64 {
         size_of::<i64>() as u64
     }
-
-    fn tombstone_key(&self) -> Option<&str> {
-        None
-    }
 }
 
 impl Operation {

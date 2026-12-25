@@ -8,7 +8,7 @@ mod periodic;
 mod relay;
 #[cfg(all(feature = "snapshot-bitcode", feature = "snapshot-zstd"))]
 mod update_batch;
-use std::{hint::black_box, mem, sync::Arc, time::Instant};
+use std::{hint::black_box, mem, time::Instant};
 
 use super::allocation_tracking::{Allocations, track};
 use crate::{
@@ -160,15 +160,21 @@ struct Fixture<T> {
 
 fn run_variable(mode: MeasurementMode) {
     let writer = Cuid::try_from("0000000000000001").unwrap();
-    let timestamp = Timestamp::new(2, &writer);
-    let old_timestamp = Timestamp::new(1, &writer);
+    let ts = Timestamp::new(2, &writer);
+    let old_ts = Timestamp::new(1, &writer);
     let mut old_json = json_string(VARIABLE_JSON_BYTES, None);
     old_json[1] = b'b';
     let mut seed = PAYLOAD_SEED;
     let fixtures =
         [("repeated", None), ("random", Some(&mut seed))].map(|(label, state)| Fixture {
             label,
-            source: VariableCrdt::new(&json_string(VARIABLE_JSON_BYTES, state), &timestamp),
+            source: VariableCrdt::new(
+                json_string(VARIABLE_JSON_BYTES, state)
+                    .as_slice()
+                    .try_into()
+                    .unwrap(),
+                &ts,
+            ),
             logical_bytes: VARIABLE_JSON_BYTES as u64,
             head: SnapshotHead {
                 sseq: 2,
@@ -178,7 +184,7 @@ fn run_variable(mode: MeasurementMode) {
     run(
         "variable",
         &fixtures,
-        || VariableCrdt::new(&old_json, &old_timestamp),
+        || VariableCrdt::new(old_json.as_slice().try_into().unwrap(), &old_ts),
         |actual, expected| assert_eq!(actual, expected),
         mode,
     );
@@ -231,22 +237,20 @@ fn map_fixture_with(
         source
             .replace(
                 format!("{prefix}live-{index:05}").into(),
-                Some(TimedNode {
-                    ts: Timestamp::new((2 * index + 1) as u64, writer),
-                    v: Some(Arc::from(value)),
-                    tombstone_sseq: None,
-                }),
+                Some(TimedNode::live(
+                    Timestamp::new((2 * index + 1) as u64, writer),
+                    value.as_slice().try_into().unwrap(),
+                )),
             )
             .unwrap();
         if retained {
             source
                 .replace(
                     format!("{prefix}removed-{index:05}").into(),
-                    Some(TimedNode {
-                        ts: Timestamp::new((2 * entries + index + 1) as u64, writer),
-                        v: None,
-                        tombstone_sseq: Some(2),
-                    }),
+                    Some(TimedNode::tombstone(
+                        Timestamp::new((2 * entries + index + 1) as u64, writer),
+                        Some(2),
+                    )),
                 )
                 .unwrap();
         }

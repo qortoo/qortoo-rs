@@ -59,17 +59,17 @@ fn can_exclude_unsynced_variable_value_from_subscription() {
         .create_datatype("variable")
         .build_variable()
         .unwrap();
-    source.set(&"synced").unwrap();
+    source.set("synced").unwrap();
     source.sync().unwrap();
-    source.set(&"pending").unwrap();
+    source.set("pending").unwrap();
 
     let replica = subscriber
         .subscribe_datatype("variable")
         .build_variable()
         .unwrap();
     replica.sync().unwrap();
-    assert_eq!(source.get::<String>().unwrap(), "pending");
-    assert_eq!(replica.get::<String>().unwrap(), "synced");
+    assert_eq!(source.get().deserialize::<String>().unwrap(), "pending");
+    assert_eq!(replica.get().deserialize::<String>().unwrap(), "synced");
 }
 
 #[rstest]
@@ -94,7 +94,7 @@ fn can_preserve_remote_variable_winner_hidden_by_unsynced_changes(#[case] pendin
         .create_datatype("variable")
         .build_variable()
         .unwrap();
-    source.set(&"initial").unwrap();
+    source.set("initial").unwrap();
     source.sync().unwrap();
     let remote = writer
         .subscribe_datatype("variable")
@@ -103,20 +103,20 @@ fn can_preserve_remote_variable_winner_hidden_by_unsynced_changes(#[case] pendin
     remote.sync().unwrap();
 
     // A strictly higher pending timestamp must not suppress synced history on a new replica.
-    source.set(&pending).unwrap();
-    source.set(&pending).unwrap();
-    source.set(&pending).unwrap();
-    remote.set(&"remote").unwrap();
+    source.set(pending).unwrap();
+    source.set(pending).unwrap();
+    source.set(pending).unwrap();
+    remote.set("remote").unwrap();
     remote.sync().unwrap();
-    assert_eq!(remote.get::<String>().unwrap(), "remote");
+    assert_eq!(remote.get().deserialize::<String>().unwrap(), "remote");
 
     let replica = subscriber
         .subscribe_datatype("variable")
         .build_variable()
         .unwrap();
     replica.sync().unwrap();
-    assert_eq!(source.get::<String>().unwrap(), pending);
-    assert_eq!(replica.get::<String>().unwrap(), "remote");
+    assert_eq!(source.get().deserialize::<String>().unwrap(), pending);
+    assert_eq!(replica.get().deserialize::<String>().unwrap(), "remote");
 }
 
 #[test]
@@ -139,35 +139,35 @@ fn can_continue_variable_writes_after_a_backend_snapshot() {
         .create_datatype("variable")
         .build_variable()
         .unwrap();
-    source.set(&7).unwrap();
+    source.set(7).unwrap();
     source.sync().unwrap();
-    source.set(&20).unwrap();
+    source.set(20).unwrap();
     let remote = writer
         .subscribe_datatype("variable")
         .build_variable()
         .unwrap();
     remote.sync().unwrap();
-    remote.set(&9).unwrap();
-    remote.set(&11).unwrap();
+    remote.set(9).unwrap();
+    remote.set(11).unwrap();
     remote.sync().unwrap();
     source.sync().unwrap();
     remote.sync().unwrap();
-    assert_eq!(source.get::<i64>().unwrap(), 11);
-    assert_eq!(remote.get::<i64>().unwrap(), 11);
+    assert_eq!(source.get().deserialize::<i64>().unwrap(), 11);
+    assert_eq!(remote.get().deserialize::<i64>().unwrap(), 11);
 
     let replica = observer
         .subscribe_datatype("variable")
         .build_variable()
         .unwrap();
     replica.sync().unwrap();
-    assert_eq!(replica.get::<i64>().unwrap(), 11);
+    assert_eq!(replica.get().deserialize::<i64>().unwrap(), 11);
     assert_eq!(replica.get_client_version(), 0);
-    replica.set(&13).unwrap();
+    replica.set(13).unwrap();
     replica.sync().unwrap();
     assert_eq!(replica.get_synced_client_version(), 1);
     source.sync().unwrap();
     remote.sync().unwrap();
-    assert_eq!(source.get::<i64>().unwrap(), 13);
-    assert_eq!(remote.get::<i64>().unwrap(), 13);
-    assert_eq!(replica.get::<i64>().unwrap(), 13);
+    assert_eq!(source.get().deserialize::<i64>().unwrap(), 13);
+    assert_eq!(remote.get().deserialize::<i64>().unwrap(), 13);
+    assert_eq!(replica.get().deserialize::<i64>().unwrap(), 13);
 }

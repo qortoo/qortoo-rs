@@ -1,9 +1,9 @@
 use super::{
-    SnapshotCodec, SnapshotHead, WINDOW_LOG,
-    wire::{decode_frame, decode_payload, encode_payload},
+    SnapshotCodec, SnapshotHead, SnapshotResult,
+    payload::{decode_payload, encode_payload},
 };
 use crate::{
-    SnapshotCodecKind, SnapshotErrorReason, SnapshotLimits,
+    SnapshotCodecKind, SnapshotErrorReason,
     datatypes::crdts::variable_crdt::VariableCrdt,
     types::{timestamp::Timestamp, uid::Cuid},
 };
@@ -11,7 +11,7 @@ use crate::{
 impl SnapshotCodec for VariableCrdt {
     const KIND: u8 = 2;
 
-    fn encode_raw(&self, codec: SnapshotCodecKind) -> Result<Vec<u8>, SnapshotErrorReason> {
+    fn encode_raw(&self, codec: SnapshotCodecKind) -> SnapshotResult<Vec<u8>> {
         let dto = SnapshotVariable {
             lamport: self.timestamp().lamport(),
             cuid: self.timestamp().cuid().to_bytes(),
@@ -20,18 +20,23 @@ impl SnapshotCodec for VariableCrdt {
         encode_payload!(codec, &dto)
     }
 
-    fn decode_snapshot(
-        bytes: &[u8],
-        limits: SnapshotLimits,
+    fn decode_raw(
+        codec: SnapshotCodecKind,
+        raw: &[u8],
         _head: Option<SnapshotHead>,
-    ) -> Result<Self, SnapshotErrorReason> {
-        let (codec, raw) = decode_frame(bytes, Self::KIND, limits, WINDOW_LOG)?;
-        let dto: SnapshotVariable = decode_payload!(codec, raw.as_ref())?;
-        let timestamp = Timestamp::new(
+    ) -> SnapshotResult<Self> {
+        let dto: SnapshotVariable = decode_payload!(codec, raw)?;
+        let ts = Timestamp::new(
             dto.lamport,
             &Cuid::from_bytes(&dto.cuid).map_err(|_| SnapshotErrorReason::Invalid)?,
         );
-        let candidate = VariableCrdt::new(dto.value.as_bytes(), &timestamp);
+        let candidate = VariableCrdt::new(
+            dto.value
+                .as_bytes()
+                .try_into()
+                .map_err(|_| SnapshotErrorReason::Invalid)?,
+            &ts,
+        );
         candidate
             .validate_state()
             .ok_or(SnapshotErrorReason::Invalid)?;

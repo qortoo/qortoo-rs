@@ -1,10 +1,7 @@
 use std::sync::Arc;
 
-use serde::{Serialize, de::DeserializeOwned};
-use serde_json::Value;
-
 use crate::{
-    BoxedError, DatatypeError, IntoString,
+    BoxedError, DatatypeError, IntoQValue, IntoString, QValue,
     datatypes::{
         common::{ReturnType, datatype_instrument},
         crdts::MapCrdt,
@@ -13,7 +10,6 @@ use crate::{
     },
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::Operation,
-    utils::json::{decode_json_value, encode_json_value, validate_json_str},
 };
 
 /// A conflict-free datatype that stores JSON values by key.
@@ -30,7 +26,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use qortoo::Client;
+/// use qortoo::{Client, QJson, QValue};
 /// use serde_json::Value;
 ///
 /// let client = Client::builder("doc-example", "map")
@@ -38,15 +34,18 @@ use crate::{
 ///     .unwrap();
 /// let map = client.create_datatype("settings").build_map().unwrap();
 ///
-/// assert_eq!(map.get::<Value>("theme").unwrap(), None);
-/// assert_eq!(map.put("theme", &Value::Null).unwrap(), None);
-/// assert_eq!(map.get::<Value>("theme").unwrap(), Some(Value::Null));
+/// assert_eq!(map.get("theme"), None);
+/// assert_eq!(map.put("theme", Value::Null).unwrap(), None);
+/// assert_eq!(map.get("theme").unwrap().to_value().unwrap(), Value::Null);
 ///
 /// let json = br#" "dark" "#;
-/// let previous = map.put_raw("theme", json).unwrap();
+/// let previous: Option<QValue> = map.put("theme", QJson(json)).unwrap();
 /// assert_eq!(previous.as_deref(), Some(b"null".as_slice()));
-/// assert_eq!(map.remove_raw("theme").unwrap().as_deref(), Some(json.as_slice()));
+/// let removed = map.remove("theme").unwrap().unwrap();
+/// assert_eq!(removed.as_bytes(), json);
 /// assert!(map.is_empty());
+/// map.put("theme", removed).unwrap();
+/// assert_eq!(map.get("theme").unwrap().deserialize::<String>().unwrap(), "dark");
 /// ```
 #[derive(Clone)]
 pub struct Map {
@@ -63,80 +62,35 @@ impl Map {
     }
 
     datatype_instrument! {
-    /// Stores a serializable value as JSON.
+    /// Stores a serializable value, [`QJson`](crate::QJson) input or existing [`QValue`].
+    /// Passing a `QValue` shares its original bytes without re-encoding them.
     ///
-    /// Returns the previous value as a [`Value`], or `None` if the key was absent.
+    /// Returns the previous JSON without decoding it, or `None` for a missing key.
+    /// Use [`QValue::to_value`] or [`QValue::deserialize`] to decode it.
     ///
     /// # Errors
     ///
-    /// Returns [`DatatypeError::ValueConversion`] if the new value cannot be
-    /// encoded as JSON or the previous value cannot be decoded as a [`Value`].
-    /// Both conversions happen before the entry is changed. Use
-    /// [`put_raw`](Self::put_raw) to replace a value while returning its original bytes.
-    /// Also returns an error if the write is rejected or cannot commit locally.
-    pub fn put<T: Serialize + ?Sized>(
+    /// Returns [`DatatypeError::ValueConversion`] for invalid input before mutation.
+    /// Also fails if the write is rejected or cannot commit locally.
+    pub fn put(
         &self,
         key: &str,
-        value: &T,
-    ) -> Result<Option<Value>, DatatypeError> {
-        let encoded = encode_json_value(value)?;
-        validate_json_str(&encoded)?;
-        self.write_with_previous_value(key, Operation::new_map_put(key.into(), encoded.into()))
+        value: impl IntoQValue,
+    ) -> Result<Option<QValue>, DatatypeError> {
+        let encoded = value.into_q_value()?;
+        self.write(Operation::new_map_put(key.into(), encoded))
     }}
 
-    datatype_instrument! {
-    /// Stores exactly one UTF-8 JSON value, preserving the supplied bytes verbatim.
+    /// Shares the current JSON at `key`, or returns `None` for a missing key.
     ///
-    /// Returns the previous value as its original bytes, or `None` if the key was
-    /// absent. Whitespace, property order, and numeric formatting are preserved.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DatatypeError::ValueConversion`] for invalid input before
-    /// changing the entry. Also returns an error if the write is rejected or
-    /// cannot commit locally.
-    pub fn put_raw(&self, key: &str, json: &[u8]) -> Result<Option<Box<[u8]>>, DatatypeError> {
-        let encoded = validate_json_str(json)?.as_bytes().into();
-        self.write_raw(Operation::new_map_put(key.into(), encoded))
-    }}
-
-    /// Returns the value at `key` decoded as `T`, or `None` if the key is absent.
-    ///
-    /// A present JSON `null` decodes to `Some(None)` when `T` is `Option<U>`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DatatypeError::ValueConversion`] if a present value cannot be decoded as `T`.
-    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, DatatypeError> {
-        let value = self.read_map(|crdt| crdt.shared_value(key));
-        value.as_deref().map(decode_json_value).transpose()
-    }
-
-    /// Returns a copy of the stored JSON bytes, or `None` if the key is absent.
-    pub fn get_raw(&self, key: &str) -> Option<Box<[u8]>> {
+    /// A stored JSON `null` returns `Some` with its original bytes. Use
+    /// [`QValue::deserialize`] to decode a present value.
+    pub fn get(&self, key: &str) -> Option<QValue> {
         self.read_map(|crdt| crdt.shared_value(key))
-            .as_deref()
-            .map(Box::from)
     }
 
     datatype_instrument! {
-    /// Removes a key and returns its previous value as a [`Value`].
-    ///
-    /// Returns `None` for an absent key. Once write access is checked, removing
-    /// an absent key records no operation.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DatatypeError::ValueConversion`] if the previous value cannot be
-    /// decoded as a [`Value`], leaving the entry unchanged. Use
-    /// [`remove_raw`](Self::remove_raw) to remove a value while returning its
-    /// original bytes. Also returns an error if the write is rejected or cannot commit locally.
-    pub fn remove(&self, key: &str) -> Result<Option<Value>, DatatypeError> {
-        self.write_with_previous_value(key, Operation::new_map_remove(key.into()))
-    }}
-
-    datatype_instrument! {
-    /// Removes a key and returns its previous value as its original JSON bytes.
+    /// Removes a key and returns its previous JSON without decoding it.
     ///
     /// Returns `None` for an absent key. Once write access is checked, removing
     /// an absent key records no operation.
@@ -144,35 +98,16 @@ impl Map {
     /// # Errors
     ///
     /// Returns an error if the write is rejected or cannot commit locally.
-    pub fn remove_raw(&self, key: &str) -> Result<Option<Box<[u8]>>, DatatypeError> {
-        self.write_raw(Operation::new_map_remove(key.into()))
+    pub fn remove(&self, key: &str) -> Result<Option<QValue>, DatatypeError> {
+        self.write(Operation::new_map_remove(key.into()))
     }}
 
-    fn write_with_previous_value(
-        &self,
-        key: &str,
-        operation: Operation,
-    ) -> Result<Option<Value>, DatatypeError> {
-        self.datatype
-            .with_local_operation_as_tx(self.tx_ctx.clone(), |mutable| {
-                // Convert the previous value under the same write lock, before mutating it.
-                let previous = mutable
-                    .crdt
-                    .as_map()
-                    .expect("map datatype must contain a map crdt")
-                    .shared_value(key);
-                let previous = previous.as_deref().map(decode_json_value).transpose()?;
-                mutable.execute_local_operation(operation)?;
-                Ok(previous)
-            })
-    }
-
-    fn write_raw(&self, operation: Operation) -> Result<Option<Box<[u8]>>, DatatypeError> {
+    fn write(&self, operation: Operation) -> Result<Option<QValue>, DatatypeError> {
         match self
             .datatype
             .execute_local_operation_as_tx(self.tx_ctx.clone(), operation)?
         {
-            ReturnType::Map(previous) => Ok(previous.as_deref().map(Box::from)),
+            ReturnType::Map(previous) => Ok(previous),
             _ => Err(
                 InternalReason::ExecuteOperation(msg::UNEXPECTED_RETURN_TYPE.into()).into_error(),
             ),
@@ -227,7 +162,7 @@ impl Map {
     ///
     /// let result = map.transaction("update settings", |settings| {
     ///     settings.put("theme", "dark")?;
-    ///     settings.put_raw("alerts", b"true false")?;
+    ///     settings.put("alerts", qortoo::QJson(b"true false"))?;
     ///     Ok(())
     /// });
     /// assert!(matches!(result, Err(DatatypeError::TransactionFailed(_))));

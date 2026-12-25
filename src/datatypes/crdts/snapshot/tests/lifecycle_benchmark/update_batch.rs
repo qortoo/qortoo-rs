@@ -46,7 +46,7 @@ pub(super) fn build_batch(
         if seed.is_none() {
             value[1..129].fill(fill);
         }
-        value.into()
+        value.as_slice().try_into().unwrap()
     };
     std::array::from_fn(|group| {
         let mut tx = Transaction::new(&writer, (batch_index * 3 + group + 1) as u64);
@@ -59,7 +59,9 @@ pub(super) fn build_batch(
                     format!("{remove_prefix}-{:05}", remove_start + index).into(),
                 ),
                 _ => Operation::new_map_put(
-                    format!("{insert_prefix}-{:05}", insert_start + index).into(),
+                    format!("{insert_prefix}-{:05}", insert_start + index)
+                        .try_into()
+                        .unwrap(),
                     value(),
                 ),
             };
@@ -77,7 +79,7 @@ pub(super) fn replay(state: &mut Crdt, start_lamport: u64, batch: &[Transaction]
         .with_remote_batch(|batch_crdt| {
             batch
                 .iter()
-                .try_for_each(|tx| batch_crdt.execute_remote_transaction(tx, &mut lamport))
+                .try_for_each(|tx| batch_crdt.apply_transaction(tx, &mut lamport))
         })
         .unwrap();
     lamport
@@ -167,21 +169,24 @@ fn run(mode: MeasurementMode) {
             let (mut state, restore) = mode.capture(|| {
                 let mut state = Crdt::new(DataType::Map);
                 state
-                    .deserialize(black_box(&case.input), limits, Some(case.input_head))
+                    .restore_snapshot(black_box(&case.input), limits, Some(case.input_head))
                     .unwrap();
                 state
             });
             let (lamport, apply) =
                 mode.capture(|| replay(&mut state, case.input_head.lamport, case.batch));
-            let (output, create) =
-                mode.capture(|| black_box(&state).serialize(case.options, limits).unwrap());
+            let (output, create) = mode.capture(|| {
+                black_box(&state)
+                    .encode_snapshot(case.options, limits)
+                    .unwrap()
+            });
             let total_ns = total.map(|start| start.elapsed().as_nanos());
 
             assert_eq!(lamport, case.output_head.lamport);
             assert_eq!(state.as_map(), case.expected.as_map());
             let mut verified = Crdt::new(DataType::Map);
             verified
-                .deserialize(&output, limits, Some(case.output_head))
+                .restore_snapshot(&output, limits, Some(case.output_head))
                 .unwrap();
             assert_eq!(verified.as_map(), case.expected.as_map());
 

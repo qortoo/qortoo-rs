@@ -166,8 +166,9 @@ pub(crate) use new_attribute;
 pub enum ReturnType {
     None,
     Counter(i64),
-    Variable(Arc<[u8]>),
-    Map(Option<Arc<[u8]>>),
+    Variable(crate::QValue),
+    Map(Option<crate::QValue>),
+    List(Vec<crate::QValue>),
 }
 
 impl Debug for ReturnType {
@@ -175,6 +176,10 @@ impl Debug for ReturnType {
         match self {
             ReturnType::None => f.write_str("None"),
             ReturnType::Counter(value) => f.debug_tuple("Counter").field(value).finish(),
+            ReturnType::List(values) => f
+                .debug_struct("List")
+                .field("count", &values.len())
+                .finish(),
             ReturnType::Map(value) => f
                 .debug_struct("Map")
                 .field("value_size", &value.as_ref().map(|value| value.len()))
@@ -189,7 +194,6 @@ impl Debug for ReturnType {
 
 #[cfg(test)]
 mod tests_attribute {
-    use std::sync::Arc;
 
     use tracing::info;
 
@@ -235,13 +239,12 @@ mod tests_attribute {
             format!("{:?}", super::ReturnType::Counter(42)),
             "Counter(42)"
         );
-        let value: Arc<[u8]> = Arc::from(b"do-not-log".as_slice());
-        let debug = format!("{:?}", super::ReturnType::Variable(value));
-        assert_eq!(debug, "Variable { value_size: 10 }");
+        let value = crate::QValue::try_from(br#""do-not-log""#.as_slice()).unwrap();
+        let debug = format!("{:?}", super::ReturnType::Variable(value.clone()));
+        assert_eq!(debug, "Variable { value_size: 12 }");
         assert!(!debug.contains("do-not-log"));
-        let map_value: Arc<[u8]> = Arc::from(b"do-not-log".as_slice());
-        let debug_map = format!("{:?}", super::ReturnType::Map(Some(map_value)));
-        assert_eq!(debug_map, "Map { value_size: Some(10) }");
+        let debug_map = format!("{:?}", super::ReturnType::Map(Some(value)));
+        assert_eq!(debug_map, "Map { value_size: Some(12) }");
         assert!(!debug_map.contains("do-not-log"));
         assert_eq!(
             format!("{:?}", super::ReturnType::Map(None)),

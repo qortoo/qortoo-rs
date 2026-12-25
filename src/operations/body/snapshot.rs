@@ -19,10 +19,6 @@ impl OperationBodyProperties for SnapshotBody {
     fn size(&self) -> u64 {
         self.data.len() as u64
     }
-
-    fn tombstone_key(&self) -> Option<&str> {
-        None
-    }
 }
 
 impl Operation {
