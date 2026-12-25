@@ -52,6 +52,7 @@ impl ClientCommon {
         })
     }
 
+    #[allow(deprecated, reason = "AtomicU64::try_update is unstable on Rust 1.92")]
     pub(crate) fn next_sub_gen(&self) -> u64 {
         self.last_sub_gen
             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {

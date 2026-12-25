@@ -25,10 +25,7 @@ pub fn is_valid_collection_name(name: &str) -> bool {
 }
 
 pub fn is_valid_datatype_key(key: &str) -> bool {
-    if key.is_empty() || key.contains('\0') || key.len() > 255 || key.starts_with('$') {
-        return false;
-    }
-    true
+    !key.is_empty() && !key.contains('\0') && key.len() <= 255 && !key.starts_with('$')
 }
 
 #[cfg(test)]

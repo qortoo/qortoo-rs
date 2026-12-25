@@ -69,12 +69,8 @@ impl WiredDatatype {
     }
 
     pub fn push_if_needed(&self) -> bool {
-        if !self.core.attr.client_common.connectivity.is_realtime()
-            || !self.core.mutable.read().need_push()
-        {
-            return false;
-        }
-        true
+        self.core.attr.client_common.connectivity.is_realtime()
+            && self.core.mutable.read().need_push()
     }
 
     pub fn handle_error(&self, err: DatatypeError, recovery: RecoveryAction) {

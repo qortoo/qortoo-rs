@@ -44,7 +44,7 @@ pub(super) fn read_cuid_table(cursor: &mut &[u8], max_cuids: usize) -> SnapshotR
     cuids
         .try_reserve_exact(cuid_count)
         .map_err(|_| SnapshotErrorReason::ResourceExhausted)?;
-    for cuid_bytes in table.chunks_exact(16) {
+    for cuid_bytes in table.as_chunks::<16>().0 {
         let cuid = Cuid::from_bytes(cuid_bytes).map_err(|_| SnapshotErrorReason::Invalid)?;
         if !seen.insert(cuid.clone()) {
             return Err(SnapshotErrorReason::Invalid);
