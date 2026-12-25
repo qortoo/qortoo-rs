@@ -11,9 +11,7 @@ See [Performance](docs/performance.md) for the central execution and result guid
 
 ## Prerequisites
 
-- Edition 2024, with a declared minimum of Rust `1.87.0` (`rust-version` in
-  `Cargo.toml`). CI builds and tests only against `1.97.1`; treat versions in between as
-  unverified. See the root [README](README.md#requirements).
+- Use Rust `1.97.1` for development and tests to match CI. To check the [minimum Rust version](README.md#requirements) independently of development dependencies, run `cargo +1.92.0 build --locked --workspace --all-features`.
 - Nightly Rust, for the pinned `rustfmt` `make lint` runs (`cargo +nightly-2026-08-02
   fmt`).
 - `cargo-tarpaulin`, installed by `make install`, for coverage. The coverage targets

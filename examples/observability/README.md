@@ -14,7 +14,7 @@ Run all commands in this document from the `qortoo-rs` crate root.
 
 ## Prerequisites
 
-- Rust 1.87.0 or newer
+- Rust 1.97.1 (matches CI and supports the example dependencies)
 - Docker with the Compose plugin
 - `make`
 

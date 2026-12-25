@@ -21,7 +21,7 @@ Before starting work, read and follow `qortoo-harness/policies/shared-convention
 
 ## Rust Toolchain
 - **Edition**: 2024
-- **Minimum Rust version**: 1.87.0
+- **Minimum Rust version**: 1.92.0
 - **Nightly required** for `rustfmt` (used in `make lint`)
 
 ## Build, Test, and Development Commands

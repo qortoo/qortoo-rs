@@ -50,6 +50,13 @@ permissions:
   pull-requests: write
 
 jobs:
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.92.0
+      - run: cargo build --locked --workspace --all-features
+
   snapshot-features:
     runs-on: ubuntu-latest
     strategy:

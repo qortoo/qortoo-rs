@@ -28,9 +28,7 @@ dependency; `qortoo-go`'s CI does exactly this.
 
 ## Requirements
 
-- Edition 2024, with a declared minimum of Rust `1.87.0` (`rust-version` in `Cargo.toml`). CI
-  builds and tests only against `1.97.1`; earlier toolchains down to the declared minimum are
-  not built in CI and are not verified to work.
+- The SDK uses Rust 2024 and requires Rust `1.92.0` or newer. CI checks the minimum version and runs the full test suite with `1.97.1`. Some [development dependencies](CONTRIBUTING.md#prerequisites) require a newer compiler than the SDK.
 
 ## Quick Start
 

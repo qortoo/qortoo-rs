@@ -183,14 +183,14 @@ impl MutableDatatype {
         if let Some(mut tx) = self.tx_record.pending.take() {
             tx.set_tag(tag);
             let tx = Arc::new(tx);
-            if tx.cuid == self.op_id.cuid {
-                if let Err(err) = self.push_buffer.enqueue(tx.clone()) {
-                    // The clone passed to enqueue is dropped on failure, so this Arc is unique
-                    // again. Restore the wire transaction while retaining its rollback actions
-                    // so RecoveryAction::RollbackTransaction can roll back the local changes.
-                    self.tx_record.pending = Arc::try_unwrap(tx).ok();
-                    return Err(err);
-                }
+            if tx.cuid == self.op_id.cuid
+                && let Err(err) = self.push_buffer.enqueue(tx.clone())
+            {
+                // The clone passed to enqueue is dropped on failure, so this Arc is unique
+                // again. Restore the wire transaction while retaining its rollback actions
+                // so RecoveryAction::RollbackTransaction can roll back the local changes.
+                self.tx_record.pending = Arc::try_unwrap(tx).ok();
+                return Err(err);
             }
             self.tx_record.discard_rollback_actions();
             return Ok(true);
@@ -279,10 +279,10 @@ impl MutableDatatype {
             self.state = new_state;
             // Detach before scheduling callbacks, so a Disabled callback can build
             // a replacement without observing the old instance in the client table.
-            if new_state == DatatypeState::Disabled {
-                if let Some(target) = self.attr.datatype_target() {
-                    self.effects.push(DatatypeEffect::Detach(target));
-                }
+            if new_state == DatatypeState::Disabled
+                && let Some(target) = self.attr.datatype_target()
+            {
+                self.effects.push(DatatypeEffect::Detach(target));
             }
             if let Some(notification) = self
                 .handlers_manager

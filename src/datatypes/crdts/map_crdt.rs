@@ -224,14 +224,14 @@ impl OperationExecutor for MapCrdt {
         context: &OperationContext<'_>,
     ) -> Result<Option<Self::Rollback>, DatatypeError> {
         let (key, value) = context.map_input()?;
-        if let Some(entry) = self.entries.get(key) {
-            if !context.should_apply_lww(
+        if let Some(entry) = self.entries.get(key)
+            && !context.should_apply_lww(
                 &entry.ts,
                 entry.v.as_deref(),
                 value.map(std::ops::Deref::deref),
-            )? {
-                return Ok(None);
-            }
+            )?
+        {
+            return Ok(None);
         }
         let previous = match value {
             Some(value) => self.put(key.clone(), value.clone(), context.timestamp()),

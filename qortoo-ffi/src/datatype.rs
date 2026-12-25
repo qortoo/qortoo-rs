@@ -174,14 +174,14 @@ pub(crate) unsafe fn build_datatype<H: DatatypeHandle>(
                     builder =
                         builder.with_max_memory_size_of_push_buffer(opts.max_push_buffer_size);
                 }
-                if let Some(ctx) = handler_ctx.take() {
-                    if ctx.on_state_change.is_some() || ctx.on_error.is_some() {
-                        builder =
-                            builder.with_handler(opts.handler_priority, make_foreign_handler(ctx));
-                    }
-                    // No callbacks: ctx drops here and releases the userdata,
-                    // since Rust retains nothing that could fire it later.
+                if let Some(ctx) = handler_ctx.take()
+                    && (ctx.on_state_change.is_some() || ctx.on_error.is_some())
+                {
+                    builder =
+                        builder.with_handler(opts.handler_priority, make_foreign_handler(ctx));
                 }
+                // No callbacks: ctx drops here and releases the userdata,
+                // since Rust retains nothing that could fire it later.
             }
             match H::build(builder) {
                 Ok(inner) => Box::into_raw(Box::new(H::wrap(inner))),
