@@ -10,7 +10,6 @@ use crate::{
     },
     errors::{datatypes::InternalReason, messages::datatype as msg},
     operations::Operation,
-    types::element_id::ElementId,
 };
 
 /// An ordered sequence of JSON values, including JSON null.
@@ -50,23 +49,27 @@ pub struct List {
     tx_ctx: Arc<TransactionContext>,
 }
 
-enum Edit {
+enum ListEdit {
+    Insert(Vec<QValue>),
     Update(Vec<QValue>),
     Delete(usize),
 }
 
-impl Edit {
-    fn count(&self) -> usize {
+impl ListEdit {
+    fn into_operation(self, list: &ListCrdt, pos: usize) -> Result<Operation, DatatypeError> {
         match self {
-            Self::Update(values) => values.len(),
-            Self::Delete(count) => *count,
-        }
-    }
-
-    fn operation(self, ids: impl Iterator<Item = ElementId>) -> Operation {
-        match self {
-            Self::Update(values) => Operation::new_list_update(ids.zip(values).collect()),
-            Self::Delete(_) => Operation::new_list_delete(ids.collect()),
+            Self::Insert(values) => {
+                let predecessor = list.predecessor_id(pos)?.cloned();
+                Ok(Operation::new_list_insert(predecessor, values))
+            }
+            Self::Update(values) => {
+                let ids = list.visible_ids(pos, values.len())?;
+                Operation::new_list_update(ids.cloned().zip(values).collect())
+            }
+            Self::Delete(count) => {
+                let ids = list.visible_ids(pos, count)?;
+                Operation::new_list_delete(ids.cloned().collect())
+            }
         }
     }
 }
@@ -110,7 +113,7 @@ impl List {
         pos: usize,
         value: impl IntoQValue,
     ) -> Result<(), DatatypeError> {
-        self.insert_values(pos, vec![value.into_q_value()?])
+        self.execute_edit(pos, ListEdit::Insert(vec![value.into_q_value()?])).map(drop)
     }}
 
     datatype_instrument! {
@@ -129,18 +132,8 @@ impl List {
         if !ListCrdt::valid_insert_count(values.len()) {
             return Err(DatatypeError::InvalidArgument(msg::LIST_INSERT_COUNT.into()));
         }
-        self.insert_values(pos, prepare_values(values)?)
+        self.execute_edit(pos, ListEdit::Insert(prepare_values(values)?)).map(drop)
     }}
-
-    fn insert_values(&self, pos: usize, values: Vec<QValue>) -> Result<(), DatatypeError> {
-        self.datatype
-            .with_local_operation_as_tx(self.tx_ctx.clone(), |mutable| {
-                let list = Self::list_crdt(&mutable.crdt);
-                let predecessor = list.predecessor_id(pos)?.cloned();
-                mutable.execute_local_operation(Operation::new_list_insert(predecessor, values))?;
-                Ok(())
-            })
-    }
 
     /// Shares the JSON at the visible position `pos` without decoding it.
     ///
@@ -185,7 +178,7 @@ impl List {
         value: impl IntoQValue,
     ) -> Result<QValue, DatatypeError> {
         Ok(self
-            .update_or_delete(pos, Edit::Update(vec![value.into_q_value()?]))?
+            .update_or_delete(pos, ListEdit::Update(vec![value.into_q_value()?]))?
             .remove(0))
     }}
 
@@ -200,7 +193,7 @@ impl List {
         pos: usize,
         values: impl IntoIterator<Item: IntoQValue, IntoIter: ExactSizeIterator>,
     ) -> Result<Vec<QValue>, DatatypeError> {
-        self.update_or_delete(pos, Edit::Update(prepare_values(values)?))
+        self.update_or_delete(pos, ListEdit::Update(prepare_values(values)?))
     }}
 
     datatype_instrument! {
@@ -210,7 +203,7 @@ impl List {
     ///
     /// Fails without changing the list for a missing position or a rejected write.
     pub fn delete(&self, pos: usize) -> Result<QValue, DatatypeError> {
-        Ok(self.update_or_delete(pos, Edit::Delete(1))?.remove(0))
+        Ok(self.update_or_delete(pos, ListEdit::Delete(1))?.remove(0))
     }}
 
     datatype_instrument! {
@@ -220,19 +213,19 @@ impl List {
     ///
     /// Fails without changing the list for an empty or out-of-bounds range or a rejected write.
     pub fn delete_many(&self, pos: usize, count: usize) -> Result<Vec<QValue>, DatatypeError> {
-        self.update_or_delete(pos, Edit::Delete(count))
+        self.update_or_delete(pos, ListEdit::Delete(count))
     }}
 
-    fn update_or_delete(&self, pos: usize, edit: Edit) -> Result<Vec<QValue>, DatatypeError> {
-        let result = self
-            .datatype
+    fn execute_edit(&self, pos: usize, edit: ListEdit) -> Result<ReturnType, DatatypeError> {
+        self.datatype
             .with_local_operation_as_tx(self.tx_ctx.clone(), |mutable| {
-                let list = Self::list_crdt(&mutable.crdt);
-                let ids = list.visible_ids(pos, edit.count())?;
-                let operation = edit.operation(ids.cloned());
+                let operation = edit.into_operation(Self::list_crdt(&mutable.crdt), pos)?;
                 mutable.execute_local_operation(operation)
-            })?;
-        match result {
+            })
+    }
+
+    fn update_or_delete(&self, pos: usize, edit: ListEdit) -> Result<Vec<QValue>, DatatypeError> {
+        match self.execute_edit(pos, edit)? {
             ReturnType::List(previous) => Ok(previous),
             _ => Err(
                 InternalReason::ExecuteOperation(msg::UNEXPECTED_RETURN_TYPE.into()).into_error(),

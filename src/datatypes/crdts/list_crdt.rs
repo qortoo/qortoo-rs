@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use super::{
     GarbageCollect, LocalOperationOutcome, OperationExecutor, arena_index::ArenaIndex,
     garbage_collector::EditDirection, list_arena::ListArena, timed_node::TimedNode,
@@ -209,7 +207,7 @@ impl ListCrdt {
     ) -> Result<Option<ListRollbackAction>, DatatypeError> {
         self.update_or_delete(
             context,
-            body.entries.iter().map(|(id, value)| (id, Some(value))),
+            body.entries().iter().map(|(id, value)| (id, Some(value))),
         )
     }
 
@@ -218,7 +216,7 @@ impl ListCrdt {
         context: &OperationContext<'_>,
         body: &ListDeleteBody,
     ) -> Result<Option<ListRollbackAction>, DatatypeError> {
-        self.update_or_delete(context, body.targets.iter().map(|id| (id, None)))
+        self.update_or_delete(context, body.targets().iter().map(|id| (id, None)))
     }
 
     /// Stage only winning changes. Swapping them into the index reuses the
@@ -226,19 +224,11 @@ impl ListCrdt {
     fn update_or_delete<'a>(
         &mut self,
         context: &OperationContext<'_>,
-        targets: impl ExactSizeIterator<Item = (&'a ElementId, Option<&'a QValue>)>,
+        targets: impl Iterator<Item = (&'a ElementId, Option<&'a QValue>)>,
     ) -> Result<Option<ListRollbackAction>, DatatypeError> {
-        let count = targets.len();
-        if count == 0 {
-            return Err(execution_error(msg::EMPTY_OPERATION_TARGETS));
-        }
-        let mut seen = HashSet::new();
         let mut changes = Vec::new();
         let mut bytes = self.logical_bytes;
         for (id, value) in targets {
-            if count > 1 && !seen.insert(id) {
-                return Err(execution_error(msg::DUPLICATE_OPERATION_TARGET));
-            }
             let current = self
                 .nodes
                 .node_by_id(id)
@@ -306,7 +296,7 @@ impl ListCrdt {
 impl GarbageCollect for ListCrdt {
     fn mark_tombstones_for_gc(&mut self, _writer: &Cuid, op: &Operation, sseq: u64) {
         if let OperationBody::ListDelete(body) = &op.body {
-            for id in &body.targets {
+            for id in body.targets() {
                 self.nodes.mark_tombstone_for_gc(id, sseq);
             }
         }
@@ -339,13 +329,13 @@ impl OperationExecutor for ListCrdt {
         let result = match context.body() {
             OperationBody::ListInsert(_) => ReturnType::None,
             OperationBody::ListUpdate(body) => ReturnType::List(
-                body.entries
+                body.entries()
                     .iter()
                     .map(|(id, _)| previous(id))
                     .collect::<Result<_, _>>()?,
             ),
             OperationBody::ListDelete(body) => ReturnType::List(
-                body.targets
+                body.targets()
                     .iter()
                     .map(previous)
                     .collect::<Result<_, _>>()?,

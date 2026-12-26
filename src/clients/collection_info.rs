@@ -49,7 +49,7 @@ impl CollectionInfo {
                 }
             }
             OperationBody::ListUpdate(body) if self.max_value_bytes != 0 => {
-                for (_, value) in &body.entries {
+                for (_, value) in body.entries() {
                     self.validate_value_size(value.len())?;
                 }
             }

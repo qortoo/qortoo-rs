@@ -62,6 +62,7 @@ fn fixture(case: Case, size: usize, width: usize) -> Fixture {
                 .zip(values.iter().map(|v| json(v)))
                 .collect(),
         )
+        .unwrap()
     };
     let mut crdt = Crdt::List(ListCrdt::default());
     let mut clock = 0;
@@ -84,7 +85,8 @@ fn fixture(case: Case, size: usize, width: usize) -> Fixture {
                     NEWER + 1,
                     Operation::new_list_delete(
                         (0..size).map(|i| ElementId::new(&ts, i as u32)).collect(),
-                    ),
+                    )
+                    .unwrap(),
                 );
             } else {
                 expected.splice(..0, prior);
@@ -101,7 +103,7 @@ fn fixture(case: Case, size: usize, width: usize) -> Fixture {
             );
             expected[..ELEMENTS].clone_from_slice(&prior[..ELEMENTS]);
         }
-        ConcurrentDelete => prepare(NEWER, Operation::new_list_delete(ids(0, ELEMENTS))),
+        ConcurrentDelete => prepare(NEWER, Operation::new_list_delete(ids(0, ELEMENTS)).unwrap()),
         _ => {}
     }
     let txs: Vec<_> = incoming
@@ -112,7 +114,7 @@ fn fixture(case: Case, size: usize, width: usize) -> Fixture {
             let op = match case {
                 Insert | ConcurrentInsert | TombstoneInsert => insert(values),
                 Update | WinningUpdate | LosingUpdate => update(start, values),
-                Delete | ConcurrentDelete => Operation::new_list_delete(ids(start, width)),
+                Delete | ConcurrentDelete => Operation::new_list_delete(ids(start, width)).unwrap(),
             };
             let seq = i as u64 + 1;
             transaction(3, seq, sseq + seq, seq + 2, op)
