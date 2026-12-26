@@ -16,6 +16,8 @@ pub mod option;
 pub mod pull_handler;
 pub mod push_buffer;
 mod target;
+#[cfg(test)]
+mod tests;
 mod transactional;
 mod tx_record;
 pub mod variable;

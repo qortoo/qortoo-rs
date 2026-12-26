@@ -4,7 +4,9 @@ use tracing::instrument;
 
 use crate::{
     Client, DataType, DatatypeError, DatatypeState,
-    datatypes::{common::new_attribute, datatype::Datatype, transactional::TransactionalDatatype},
+    datatypes::{
+        datatype::Datatype, tests::manual_attribute, transactional::TransactionalDatatype,
+    },
     utils::test_utils::{
         get_test_collection_name, get_test_func_name, get_test_ids, local_connectivity,
     },
@@ -13,7 +15,7 @@ use crate::{
 #[test]
 #[instrument]
 fn can_call_datatype_trait_methods() {
-    let attr = new_attribute!(DataType::Counter);
+    let attr = manual_attribute(DataType::Counter);
     let key = attr.key.as_ref();
     let data =
         TransactionalDatatype::new_arc(attr.clone(), DatatypeState::Creating, Default::default())
