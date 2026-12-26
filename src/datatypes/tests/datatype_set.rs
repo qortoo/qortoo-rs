@@ -4,7 +4,8 @@ use crate::{
     Counter, DataType, Datatype, DatatypeState, Variable,
     clients::common::new_client_common,
     datatypes::{
-        datatype::DatatypeBlanket, datatype_set::DatatypeSet, transactional::TransactionalDatatype,
+        datatype::DatatypeBlanket, datatype_set::DatatypeSet, tests::manual_client_common,
+        transactional::TransactionalDatatype,
     },
 };
 
@@ -60,7 +61,7 @@ fn can_construct_a_variable_datatype_set() {
         DataType::Variable,
         "k1".into(),
         DatatypeState::Creating,
-        new_client_common!(),
+        manual_client_common(),
         Default::default(),
         false,
         Default::default(),

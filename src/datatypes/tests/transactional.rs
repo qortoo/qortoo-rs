@@ -12,10 +12,10 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{
     Client, DataType, Datatype, DatatypeError, DatatypeState, SnapshotLimits,
-    clients::common::ClientCommon,
     datatypes::{
-        common::{Attribute, ReturnType, new_attribute},
+        common::{ReturnType, new_attribute},
         option::DatatypeOption,
+        tests::manual_attribute,
         transactional::{TransactionAdmission, TransactionContext, TransactionalDatatype},
     },
     operations::{Operation, transaction::Transaction},
@@ -24,44 +24,10 @@ use crate::{
     },
 };
 
-// Tests inspecting unacknowledged batches must not race automatic synchronization.
-fn manual_counter_attribute() -> Arc<Attribute> {
-    let connectivity = local_connectivity();
-    connectivity.set_realtime(false);
-    let common = ClientCommon::new_arc(
-        get_test_collection_name!().into(),
-        get_test_func_name!().into(),
-        connectivity,
-        Default::default(),
-    );
-    common
-        .connectivity
-        .open_client(&common.collection, &common.cuid)
-        .unwrap();
-    Arc::new(Attribute::new(
-        get_test_func_name!().into(),
-        DataType::Counter,
-        common,
-        Default::default(),
-        false,
-    ))
-}
-
-fn manual_map_attribute() -> Arc<Attribute> {
-    let counter = manual_counter_attribute();
-    Arc::new(Attribute::new(
-        counter.key.clone(),
-        DataType::Map,
-        counter.client_common.clone(),
-        Default::default(),
-        false,
-    ))
-}
-
 #[test]
 fn can_rollback_map_mutations_when_commit_is_rejected() {
     let datatype = TransactionalDatatype::new_arc(
-        manual_map_attribute(),
+        manual_attribute(DataType::Map),
         DatatypeState::Subscribed,
         Default::default(),
     )
@@ -134,7 +100,7 @@ fn can_rollback_map_mutations_when_commit_is_rejected() {
 #[test]
 fn can_serialize_map_previous_values_with_their_writes() {
     let datatype = TransactionalDatatype::new_arc(
-        manual_map_attribute(),
+        manual_attribute(DataType::Map),
         DatatypeState::Subscribed,
         Default::default(),
     )
@@ -291,7 +257,7 @@ fn can_reject_reentrant_calls_without_losing_transaction_ownership(
 #[test]
 fn can_reject_nested_entry_with_the_active_context() {
     let datatype = TransactionalDatatype::new_arc(
-        manual_counter_attribute(),
+        manual_attribute(DataType::Counter),
         Default::default(),
         Default::default(),
     )
@@ -387,7 +353,7 @@ fn can_complete_sync_from_another_thread_after_local_rollback() {
 fn can_hold_standalone_transaction_until_commit_before_admitting_waiters(
     #[case] explicit_waiter: bool,
 ) {
-    let attr = manual_counter_attribute();
+    let attr = manual_attribute(DataType::Counter);
     let datatype =
         TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
     let context = Arc::new(TransactionContext::default());
@@ -473,7 +439,7 @@ fn can_serialize_concurrent_operations_in_one_transaction(#[case] outcome: Trans
     const WORKERS: usize = 4;
     const OPERATIONS_PER_WORKER: usize = 16;
     const TOTAL_OPERATIONS: usize = WORKERS * OPERATIONS_PER_WORKER;
-    let attr = manual_counter_attribute();
+    let attr = manual_attribute(DataType::Counter);
     let datatype =
         TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
     let context = Arc::new(TransactionContext::new("shared"));
@@ -593,7 +559,7 @@ fn can_serialize_concurrent_operations_in_one_transaction(#[case] outcome: Trans
 #[case(TransactionOutcome::Panic)]
 #[case(TransactionOutcome::EnqueueError)]
 fn can_finish_transaction_cleanup_before_releasing_waiters(#[case] outcome: TransactionOutcome) {
-    let attr = manual_counter_attribute();
+    let attr = manual_attribute(DataType::Counter);
     let datatype =
         TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
     let (entered_tx, entered_rx) = mpsc::channel();
@@ -729,7 +695,7 @@ fn can_return_commit_failure_and_resume_writes(
     #[case] explicit: bool,
     #[case] sequence_failure: bool,
 ) {
-    let attr = manual_counter_attribute();
+    let attr = manual_attribute(DataType::Counter);
     let datatype =
         TransactionalDatatype::new_arc(attr, DatatypeState::Subscribed, Default::default())
             .unwrap();
@@ -858,7 +824,7 @@ fn can_finish_empty_transaction_without_enqueue() {
 #[test]
 #[instrument]
 fn can_rollback_on_enqueue_failure() {
-    let attr = manual_counter_attribute();
+    let attr = manual_attribute(DataType::Counter);
     let tx_dt =
         TransactionalDatatype::new_arc(attr, Default::default(), Default::default()).unwrap();
     let tx_ctx = Arc::new(TransactionContext::new("non_sequential_cseq"));
