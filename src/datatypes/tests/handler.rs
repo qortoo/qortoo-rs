@@ -1,0 +1,179 @@
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use tracing::{info, instrument};
+
+use crate::{
+    Client, Datatype, DatatypeError, DatatypeHandler, DatatypeSet, DatatypeState,
+    utils::test_utils::{get_test_collection_name, get_test_func_name, local_connectivity},
+};
+
+#[test]
+#[instrument]
+fn can_notify_state_change() {
+    let connectivity = local_connectivity();
+    connectivity.set_realtime(false);
+    let client = Client::builder(get_test_collection_name!(), get_test_func_name!())
+        .with_connectivity(connectivity)
+        .build_and_open()
+        .unwrap();
+
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let count_for_h1 = call_count.clone();
+    let count_for_h2 = call_count.clone();
+
+    let handler1 = DatatypeHandler::new().set_on_state_change(move |_ds, old_state, new_state| {
+        let a = count_for_h1.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(a, 0);
+        assert_eq!(old_state, DatatypeState::Creating);
+        assert_eq!(new_state, DatatypeState::Subscribed);
+    });
+
+    let handler2 = DatatypeHandler::new().set_on_state_change(move |_ds, old_state, new_state| {
+        let a = count_for_h2.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(a, 1);
+        assert_eq!(old_state, DatatypeState::Creating);
+        assert_eq!(new_state, DatatypeState::Subscribed);
+    });
+
+    let counter = client
+        .create_datatype(get_test_func_name!())
+        .with_handler(100, handler2)
+        .build_counter()
+        .unwrap();
+
+    counter.set_handler(0, handler1);
+    counter.sync().unwrap();
+    awaitility::at_most(Duration::from_secs(2))
+        .poll_interval(Duration::from_micros(100))
+        .until(|| call_count.load(Ordering::Relaxed) == 2);
+}
+
+#[test]
+#[instrument]
+fn can_report_removal_while_a_notification_is_in_flight() {
+    // `dispatch` hands every notification its own `Arc` clone of the handler, so a
+    // handler unset while one is still running is not solely owned by the manager.
+    // Removal must be reported on the map entry, not on sole ownership.
+    let connectivity = local_connectivity();
+    connectivity.set_realtime(false);
+    let client = Client::builder(get_test_collection_name!(), get_test_func_name!())
+        .with_connectivity(connectivity)
+        .build_and_open()
+        .unwrap();
+    let counter = client
+        .create_datatype(get_test_func_name!())
+        .build_counter()
+        .unwrap();
+
+    // `entered` reports that the dispatched notification is running and holding a
+    // clone; `release` keeps it there until the unset below has been observed.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let release = Arc::new(std::sync::Barrier::new(2));
+    let release_in_handler = release.clone();
+    counter.set_handler(
+        1,
+        DatatypeHandler::new().set_on_state_change(move |_ds, _old, _new| {
+            let _ = entered_tx.send(());
+            release_in_handler.wait();
+        }),
+    );
+
+    counter.sync().unwrap();
+    entered_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the handler must be dispatched");
+
+    assert!(
+        counter.unset_handler(1),
+        "a handler removed from the map is reported as removed even while notifying"
+    );
+    release.wait();
+
+    assert!(
+        !counter.unset_handler(1),
+        "a second unset at the same priority removes nothing"
+    );
+}
+
+#[test]
+#[instrument]
+fn can_pass_a_variable_datatype_set_to_the_handler() {
+    let connectivity = local_connectivity();
+    connectivity.set_realtime(false);
+    let client = Client::builder(get_test_collection_name!(), get_test_func_name!())
+        .with_connectivity(connectivity)
+        .build_and_open()
+        .unwrap();
+
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let count_for_handler = call_count.clone();
+
+    let handler = DatatypeHandler::new().set_on_state_change(move |ds, _, _| {
+        assert!(matches!(ds, DatatypeSet::Variable(_)));
+        count_for_handler.fetch_add(1, Ordering::Relaxed);
+    });
+
+    let variable = client
+        .create_datatype(get_test_func_name!())
+        .with_handler(0, handler)
+        .build_variable()
+        .unwrap();
+
+    variable.sync().unwrap();
+    awaitility::at_most(Duration::from_secs(2))
+        .poll_interval(Duration::from_micros(100))
+        .until(|| call_count.load(Ordering::Relaxed) == 1);
+}
+
+#[test]
+#[instrument]
+fn can_notify_error() {
+    let connectivity = local_connectivity();
+    connectivity.set_realtime(false);
+    let client = Client::builder(get_test_collection_name!(), get_test_func_name!())
+        .with_connectivity(connectivity)
+        .build_and_open()
+        .unwrap();
+
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let count_for_h1 = call_count.clone();
+    let count_for_h2 = call_count.clone();
+
+    let handler1 = DatatypeHandler::new().set_on_error(move |ds, err| {
+        info!("error1: {:?}", err);
+        assert!(matches!(err, DatatypeError::ServerRejected(_)));
+        let a = count_for_h1.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(a, 1);
+        assert_eq!(ds.get_state(), DatatypeState::Disabled);
+    });
+
+    let handler2 = DatatypeHandler::new().set_on_error(move |ds, err| {
+        info!("error2: {:?}", err);
+        assert!(matches!(err, DatatypeError::ServerRejected(_)));
+        let a = count_for_h2.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(a, 0);
+        assert_eq!(ds.get_state(), DatatypeState::Disabled);
+    });
+
+    let counter1 = client
+        .subscribe_datatype(get_test_func_name!())
+        .with_handler(1, handler1)
+        .with_handler(0, handler2)
+        .build_counter()
+        .unwrap();
+    assert_eq!(counter1.get_state(), DatatypeState::Subscribing);
+    assert!(matches!(
+        counter1.sync().unwrap_err(),
+        DatatypeError::ServerRejected(_)
+    ));
+    assert_eq!(counter1.get_state(), DatatypeState::Disabled);
+    awaitility::at_most(Duration::from_secs(2))
+        .poll_interval(Duration::from_micros(100))
+        .until(|| call_count.load(Ordering::Relaxed) == 2);
+}
