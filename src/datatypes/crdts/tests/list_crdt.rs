@@ -930,3 +930,6 @@ fn can_rewind_approvals_then_collect_only_the_latest_eligible_entries() {
     check(&list, &["5", "3"]);
     assert_eq!(list.nodes.candidate_count(), 0);
 }
+
+#[path = "list_remote.rs"]
+mod list_remote;
