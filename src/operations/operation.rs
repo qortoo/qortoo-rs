@@ -84,6 +84,7 @@ mod tests_operation {
         );
         assert!(
             Operation::new_list_delete(vec![id.clone()])
+                .unwrap()
                 .body
                 .can_create_tombstone()
         );
@@ -91,7 +92,7 @@ mod tests_operation {
         for operation in [
             Operation::new_map_put("key".into(), value()),
             Operation::new_list_insert(None, vec![value()]),
-            Operation::new_list_update(vec![(id, value())]),
+            Operation::new_list_update(vec![(id, value())]).unwrap(),
             Operation::new_counter_increase(1),
             Operation::new_variable_set(b"null".as_slice().try_into().unwrap()),
             Operation::new_snapshot(Box::default()),

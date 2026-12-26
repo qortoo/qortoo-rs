@@ -1,7 +1,7 @@
 //! Share the entire batch when cloning an operation. Individual JSON values
 //! can outlive the operation without retaining the rest of the batch.
 
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 
 use derive_more::{Debug, Display};
 
@@ -26,14 +26,46 @@ pub struct ListInsertBody {
 #[debug("ListUpdateBody{}", self)]
 #[display("(count:{})", entries.len())]
 pub struct ListUpdateBody {
-    pub(crate) entries: Vec<(ElementId, QValue)>,
+    entries: Vec<(ElementId, QValue)>,
 }
 
 #[derive(Debug, Display, PartialEq, Eq)]
 #[debug("ListDeleteBody{}", self)]
 #[display("(count:{})", targets.len())]
 pub struct ListDeleteBody {
-    pub(crate) targets: Vec<ElementId>,
+    targets: Vec<ElementId>,
+}
+
+impl ListUpdateBody {
+    pub(crate) fn entries(&self) -> &[(ElementId, QValue)] {
+        &self.entries
+    }
+}
+
+impl ListDeleteBody {
+    pub(crate) fn targets(&self) -> &[ElementId] {
+        &self.targets
+    }
+}
+
+// Validate once, before the immutable body is shared across replicas.
+// Existence and causal ordering depend on the state at execution time.
+fn validate_targets<'a>(
+    ids: impl ExactSizeIterator<Item = &'a ElementId>,
+) -> Result<(), DatatypeError> {
+    let invalid = |reason: &str| InternalReason::ExecuteOperation(reason.into()).into_error();
+    match ids.len() {
+        0 => return Err(invalid(msg::EMPTY_OPERATION_TARGETS)),
+        1 => return Ok(()),
+        _ => {}
+    }
+    let mut seen = HashSet::with_capacity(ids.len());
+    for id in ids {
+        if !seen.insert(id) {
+            return Err(invalid(msg::DUPLICATE_OPERATION_TARGET));
+        }
+    }
+    Ok(())
 }
 
 impl OperationBodyProperties for ListInsertBody {
@@ -90,16 +122,20 @@ impl Operation {
         })))
     }
 
-    pub(crate) fn new_list_update(entries: Vec<(ElementId, QValue)>) -> Self {
-        Self::new(OperationBody::ListUpdate(Arc::new(ListUpdateBody {
-            entries,
-        })))
+    pub(crate) fn new_list_update(
+        entries: Vec<(ElementId, QValue)>,
+    ) -> Result<Self, DatatypeError> {
+        validate_targets(entries.iter().map(|(id, _)| id))?;
+        Ok(Self::new(OperationBody::ListUpdate(Arc::new(
+            ListUpdateBody { entries },
+        ))))
     }
 
-    pub(crate) fn new_list_delete(targets: Vec<ElementId>) -> Self {
-        Self::new(OperationBody::ListDelete(Arc::new(ListDeleteBody {
-            targets,
-        })))
+    pub(crate) fn new_list_delete(targets: Vec<ElementId>) -> Result<Self, DatatypeError> {
+        validate_targets(targets.iter())?;
+        Ok(Self::new(OperationBody::ListDelete(Arc::new(
+            ListDeleteBody { targets },
+        ))))
     }
 }
 
@@ -107,6 +143,7 @@ impl Operation {
 mod tests {
     use super::*;
     use crate::{
+        IntoQValue,
         operations::transaction::Transaction,
         types::{timestamp::Timestamp, uid::Cuid},
     };
@@ -129,6 +166,34 @@ mod tests {
     }
 
     #[test]
+    fn can_reject_empty_and_repeated_targets_before_building_an_operation() {
+        let ts = Timestamp::new(5, &Cuid::new());
+        let id = |i| ElementId::new(&ts, i);
+        for (ids, reason) in [
+            (vec![], "operation requires at least one target"),
+            (
+                vec![id(0), id(1), id(0)],
+                "operation contains a duplicate target",
+            ),
+        ] {
+            let entries = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.clone(), i.into_q_value().unwrap()))
+                .collect();
+            for result in [
+                Operation::new_list_update(entries),
+                Operation::new_list_delete(ids),
+            ] {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    format!("[E202] internal error: execute operation: {reason}")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn can_measure_list_payloads_and_log_only_counts() {
         let ts = Timestamp::new(5, &Cuid::new());
         let a = ElementId::new(&ts, 0);
@@ -137,8 +202,8 @@ mod tests {
         let y = QValue::try_from(Arc::from(b"123".as_slice())).unwrap();
         let head = Operation::new_list_insert(None, vec![x.clone()]);
         let insert = Operation::new_list_insert(Some(a.clone()), vec![x.clone(), y.clone()]);
-        let update = Operation::new_list_update(vec![(a.clone(), x), (b.clone(), y)]);
-        let delete = Operation::new_list_delete(vec![a, b]);
+        let update = Operation::new_list_update(vec![(a.clone(), x), (b.clone(), y)]).unwrap();
+        let delete = Operation::new_list_delete(vec![a, b]).unwrap();
         for (op, bytes, text) in [
             (head, 4, "ListInsert(count:1)"),
             (insert, 28 + 7, "ListInsert(count:2)"),
@@ -165,8 +230,8 @@ mod tests {
         let buffers = (values.as_ptr(), entries.as_ptr(), targets.as_ptr());
         let mut tx = Transaction::new(&cuid, 1);
         tx.push_operation(Operation::new_list_insert(Some(id(0)), values));
-        tx.push_operation(Operation::new_list_update(entries));
-        tx.push_operation(Operation::new_list_delete(targets));
+        tx.push_operation(Operation::new_list_update(entries).unwrap());
+        tx.push_operation(Operation::new_list_delete(targets).unwrap());
         let refs = Arc::strong_count(json.as_shared());
         let mut accepted = tx.clone();
         accepted.sseq = 7;

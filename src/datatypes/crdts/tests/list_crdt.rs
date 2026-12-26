@@ -183,6 +183,7 @@ fn update(entries: &[(ElementId, &str)]) -> Operation {
             .map(|(id, value)| (id.clone(), json(value)))
             .collect(),
     )
+    .unwrap()
 }
 
 #[test]
@@ -223,12 +224,12 @@ fn can_converge_on_lww_then_delete_wins_in_every_delivery_order() {
         (timestamp(2, 10), update(&[(id.clone(), "3")]), 3),
         (
             timestamp(3, 8),
-            Operation::new_list_delete(vec![id.clone()]),
+            Operation::new_list_delete(vec![id.clone()]).unwrap(),
             4,
         ),
         (
             timestamp(4, 7),
-            Operation::new_list_delete(vec![id.clone()]),
+            Operation::new_list_delete(vec![id.clone()]).unwrap(),
             6,
         ),
     ];
@@ -236,7 +237,7 @@ fn can_converge_on_lww_then_delete_wins_in_every_delivery_order() {
     execute(
         &mut expected,
         &timestamp(3, 8),
-        Operation::new_list_delete(vec![id]),
+        Operation::new_list_delete(vec![id]).unwrap(),
         Some(6),
     )
     .unwrap();
@@ -276,7 +277,7 @@ fn can_skip_deleted_targets_and_reverse_mixed_batches() {
     let delete = execute(
         &mut list,
         &timestamp(2, 2),
-        Operation::new_list_delete(vec![id(0), id(2)]),
+        Operation::new_list_delete(vec![id(0), id(2)]).unwrap(),
         Some(4),
     )
     .unwrap()
@@ -296,7 +297,7 @@ fn can_skip_deleted_targets_and_reverse_mixed_batches() {
     let again = execute(
         &mut list,
         &timestamp(3, 4),
-        Operation::new_list_delete(vec![id(1), id(2)]),
+        Operation::new_list_delete(vec![id(1), id(2)]).unwrap(),
         Some(6),
     )
     .unwrap()
@@ -323,16 +324,13 @@ fn can_reject_invalid_edits_without_applying_earlier_targets() {
     let newer_ts = timestamp(2, 3);
     execute(&mut list, &newer_ts, update(&[(id(1), "3")]), Some(2)).unwrap();
     let before = list.clone();
-    let empty = "operation requires at least one target";
-    let duplicate = "operation contains a duplicate target";
     let invalid = "operation requires an existing target with a lower creation Lamport time";
     for (op, expected) in [
-        (update(&[]), empty),
-        (Operation::new_list_delete(vec![]), empty),
-        (update(&[(id(0), "4"), (id(0), "4")]), duplicate),
-        (Operation::new_list_delete(vec![id(0), id(0)]), duplicate),
         (update(&[(id(0), "4"), (id(2), "5")]), invalid),
-        (Operation::new_list_delete(vec![id(0), id(2)]), invalid),
+        (
+            Operation::new_list_delete(vec![id(0), id(2)]).unwrap(),
+            invalid,
+        ),
     ] {
         assert_execution_error(execute(&mut list, &newer_ts, op, Some(3)), expected);
         assert!(list == before);
@@ -340,7 +338,7 @@ fn can_reject_invalid_edits_without_applying_earlier_targets() {
     let conflict = update(&[(id(0), "4"), (id(1), "99")]);
     assert!(execute(&mut list, &newer_ts, conflict, Some(3)).is_err());
     assert!(list == before);
-    let delete = Operation::new_list_delete(vec![id(0)]);
+    let delete = Operation::new_list_delete(vec![id(0)]).unwrap();
     assert_execution_error(
         execute(&mut list, &timestamp(2, 1), delete, Some(3)),
         invalid,
@@ -376,9 +374,13 @@ fn can_dispatch_list_writes_return_previous_values_and_roll_back_in_reverse() {
     for (value, original) in values.iter().zip(&initial) {
         assert!(Arc::ptr_eq(value.as_shared(), original.as_shared()));
     }
-    let (previous, delete) = local(&mut crdt, Operation::new_list_delete(vec![id(1)]), 3)
-        .unwrap()
-        .into_parts();
+    let (previous, delete) = local(
+        &mut crdt,
+        Operation::new_list_delete(vec![id(1)]).unwrap(),
+        3,
+    )
+    .unwrap()
+    .into_parts();
     assert!(matches!(previous,ReturnType::List(values) if values.len()==1 && &*values[0]==b"[4]"));
     // A handled error must preserve earlier operations, including their rollback records.
     assert_execution_error(
@@ -386,10 +388,21 @@ fn can_dispatch_list_writes_return_previous_values_and_roll_back_in_reverse() {
         "operation target has already been deleted",
     );
     assert_execution_error(
-        local(&mut crdt, Operation::new_list_delete(vec![id(2)]), 4),
+        local(
+            &mut crdt,
+            Operation::new_list_delete(vec![id(2)]).unwrap(),
+            4,
+        ),
         "operation requires an existing target with a lower creation Lamport time",
     );
-    assert!(local(&mut crdt, Operation::new_list_delete(vec![id(0)]), 2).is_err());
+    assert!(
+        local(
+            &mut crdt,
+            Operation::new_list_delete(vec![id(0)]).unwrap(),
+            2
+        )
+        .is_err()
+    );
     for (action, expected) in [
         (delete, &["3"][..]),
         (edit, &["3", "[4]"][..]),
@@ -422,7 +435,7 @@ fn can_restore_list_and_clock_when_a_remote_transaction_fails() {
     let mut edit = update(&[(id(0), "22")]);
     edit.set_lamport(2);
     tx.push_operation(edit);
-    let mut invalid = Operation::new_list_delete(vec![id(1)]);
+    let mut invalid = Operation::new_list_delete(vec![id(1)]).unwrap();
     invalid.set_lamport(3);
     tx.push_operation(invalid);
     assert!(crdt.apply_remote_transaction(&tx, &mut clock).is_err());
@@ -452,7 +465,7 @@ fn can_revert_list_operations_across_a_rejected_server_batch() {
     first.push_operation(insert);
     let mut second = Transaction::new(ts.cuid(), 2);
     second.sseq = 2;
-    let mut delete = Operation::new_list_delete(vec![ElementId::new(&ts, 0)]);
+    let mut delete = Operation::new_list_delete(vec![ElementId::new(&ts, 0)]).unwrap();
     delete.set_lamport(2);
     second.push_operation(delete);
     let mut invalid = Operation::new_counter_increase(1);
@@ -485,7 +498,7 @@ fn can_resolve_forward_ranges_from_the_tail_across_tombstones() {
     )
     .unwrap();
     let id = |i| ElementId::new(&ts, i);
-    let delete = Operation::new_list_delete(vec![id(0), id(5), id(8)]);
+    let delete = Operation::new_list_delete(vec![id(0), id(5), id(8)]).unwrap();
     execute(&mut list, &timestamp(2, 2), delete, Some(1)).unwrap();
     let ids = [id(1), id(2), id(3), id(4), id(6), id(7)];
     for start in 0..ids.len() {
@@ -562,7 +575,7 @@ fn can_resolve_visible_ranges_and_keep_deleted_predecessors() {
     let a_ts = timestamp(1, 1);
     apply(&mut list, &a_ts, None, &["0", "null", "2", "3", "4"]).unwrap();
     let id = |i| ElementId::new(&a_ts, i);
-    let delete = Operation::new_list_delete(vec![id(0), id(2), id(4)]);
+    let delete = Operation::new_list_delete(vec![id(0), id(2), id(4)]).unwrap();
     execute(&mut list, &timestamp(2, 9), delete, Some(1)).unwrap();
     check(&list, &["null", "3"]);
     assert_eq!(list.predecessor_id(0).unwrap(), None);
@@ -607,7 +620,7 @@ fn can_rollback_independent_deletion_and_approval_changes() {
     let ts = timestamp(1, 1);
     apply(&mut list, &ts, None, &["null"]).unwrap();
     let id = ElementId::new(&ts, 0);
-    let delete = Operation::new_list_delete(vec![id.clone()]);
+    let delete = Operation::new_list_delete(vec![id.clone()]).unwrap();
     let before = list.clone();
     let local = execute(&mut list, &timestamp(1, 8), delete.clone(), None)
         .unwrap()
@@ -645,7 +658,8 @@ fn can_reject_size_overflow_at_the_last_update() {
             .iter()
             .map(|(id, _)| (id.clone(), json("10")))
             .collect(),
-    );
+    )
+    .unwrap();
     assert!(execute(&mut list, &timestamp(1, 2), update, None).is_err());
     assert!(list == before);
 }
@@ -655,7 +669,7 @@ fn can_detect_a_late_id_collision_after_the_first_element_was_collected() {
     let mut list = ListCrdt::default();
     let ts = timestamp(1, 1);
     apply(&mut list, &ts, None, &["1", "2"]).unwrap();
-    let delete = Operation::new_list_delete(vec![ElementId::new(&ts, 0)]);
+    let delete = Operation::new_list_delete(vec![ElementId::new(&ts, 0)]).unwrap();
     execute(&mut list, &timestamp(1, 2), delete, Some(2)).unwrap();
     list.collect_tombstones(2);
     assert!(list.nodes.node_by_id(&ElementId::new(&ts, 0)).is_none());
@@ -687,14 +701,14 @@ fn can_resume_list_edits_from_a_snapshot_in_link_order() {
     execute(
         &mut replay,
         &timestamp(3, 5),
-        Operation::new_list_delete(vec![deleted.clone()]),
+        Operation::new_list_delete(vec![deleted.clone()]).unwrap(),
         Some(4),
     )
     .unwrap();
     execute(
         &mut replay,
         &timestamp(2, 4),
-        Operation::new_list_delete(vec![deleted.clone()]),
+        Operation::new_list_delete(vec![deleted.clone()]).unwrap(),
         Some(5),
     )
     .unwrap();
@@ -808,20 +822,20 @@ fn can_collect_only_approved_list_ids_and_reuse_their_arena_indices() {
     let ts = timestamp(1, 1);
     apply(&mut list, &ts, None, &["1", "2", "3", "4", "5"]).unwrap();
     let id = |i| ElementId::new(&ts, i);
-    let mut delete = Operation::new_list_delete(vec![id(0), id(1), id(4)]);
+    let mut delete = Operation::new_list_delete(vec![id(0), id(1), id(4)]).unwrap();
     delete.set_lamport(8);
     execute(&mut list, &timestamp(1, 8), delete.clone(), None).unwrap();
     execute(
         &mut list,
         &timestamp(2, 7),
-        Operation::new_list_delete(vec![id(1)]),
+        Operation::new_list_delete(vec![id(1)]).unwrap(),
         Some(6),
     )
     .unwrap();
     execute(
         &mut list,
         &timestamp(1, 9),
-        Operation::new_list_delete(vec![id(3)]),
+        Operation::new_list_delete(vec![id(3)]).unwrap(),
         None,
     )
     .unwrap();
@@ -874,7 +888,7 @@ fn can_keep_visible_positions_across_edits_rollback_and_arena_index_reuse() {
     .unwrap();
     verify(&list, &["1", "4", "3"]);
 
-    let delete = Operation::new_list_delete(vec![id(1)]);
+    let delete = Operation::new_list_delete(vec![id(1)]).unwrap();
     let undo = execute(&mut list, &timestamp(2, 3), delete.clone(), Some(3))
         .unwrap()
         .unwrap();
@@ -901,7 +915,7 @@ fn can_rewind_approvals_then_collect_only_the_latest_eligible_entries() {
     apply(&mut list, &created, None, &["1", "2", "3", "4"]).unwrap();
     let id = |i| ElementId::new(&created, i);
     let delete = |list: &mut ListCrdt, seq, targets: &[u32]| {
-        let op = Operation::new_list_delete(targets.iter().copied().map(id).collect());
+        let op = Operation::new_list_delete(targets.iter().copied().map(id).collect()).unwrap();
         execute(list, &timestamp(2, seq), op, Some(seq))
             .unwrap()
             .unwrap()
